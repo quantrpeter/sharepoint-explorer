@@ -1,0 +1,184 @@
+{
+  "name": "sharepoint-explorer",
+  "displayName": "SharePoint Explorer",
+  "description": "Browse SharePoint Online sites, subsites, lists, document libraries, and files from VS Code.",
+  "version": "0.1.0",
+  "publisher": "hongkongprogrammingsociety",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "sharepoint",
+    "sharepoint online",
+    "microsoft 365",
+    "document library",
+    "explorer"
+  ],
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/quantrpeter/sharepoint-explorer"
+	},
+  "activationEvents": [
+    "onView:sharepointExplorer.tree",
+    "onCommand:sharepointExplorer.connect"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "sharepointExplorer",
+          "title": "SharePoint Explorer",
+          "icon": "media/sharepoint.svg"
+        }
+      ]
+    },
+    "views": {
+      "sharepointExplorer": [
+        {
+          "id": "sharepointExplorer.tree",
+          "name": "SharePoint Explorer"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "sharepointExplorer.tree",
+        "contents": "Connect to a SharePoint Online tenant to browse sites, lists, and libraries.\n[Connect to SharePoint Online](command:sharepointExplorer.connect)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "sharepointExplorer.connect",
+        "title": "Connect to SharePoint Online",
+        "icon": "$(add)",
+        "category": "SharePoint Explorer"
+      },
+      {
+        "command": "sharepointExplorer.refresh",
+        "title": "Refresh",
+        "icon": "$(refresh)",
+        "category": "SharePoint Explorer"
+      },
+      {
+        "command": "sharepointExplorer.disconnect",
+        "title": "Disconnect",
+        "icon": "$(debug-disconnect)",
+        "category": "SharePoint Explorer"
+      },
+      {
+        "command": "sharepointExplorer.openAsset",
+        "title": "Open Asset",
+        "category": "SharePoint Explorer"
+      },
+      {
+        "command": "sharepointExplorer.openInBrowser",
+        "title": "Open in Browser",
+        "icon": "$(link-external)",
+        "category": "SharePoint Explorer"
+      },
+      {
+        "command": "sharepointExplorer.copyLink",
+        "title": "Copy Link",
+        "icon": "$(link)",
+        "category": "SharePoint Explorer"
+      },
+      {
+        "command": "sharepointExplorer.download",
+        "title": "Download",
+        "icon": "$(cloud-download)",
+        "category": "SharePoint Explorer"
+      },
+      {
+        "command": "sharepointExplorer.moreActions",
+        "title": "More Actions",
+        "icon": "$(ellipsis)",
+        "category": "SharePoint Explorer"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "sharepointExplorer.connect",
+          "when": "view == sharepointExplorer.tree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sharepointExplorer.refresh",
+          "when": "view == sharepointExplorer.tree",
+          "group": "navigation@2"
+        },
+        {
+          "command": "sharepointExplorer.moreActions",
+          "when": "view == sharepointExplorer.tree",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "sharepointExplorer.openAsset",
+          "when": "view == sharepointExplorer.tree && viewItem =~ /site|list|library|folder|file/",
+          "group": "inline@1"
+        },
+        {
+          "command": "sharepointExplorer.openInBrowser",
+          "when": "view == sharepointExplorer.tree && viewItem =~ /connection|site|list|library|folder|file/",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sharepointExplorer.copyLink",
+          "when": "view == sharepointExplorer.tree && viewItem =~ /connection|site|list|library|folder|file/",
+          "group": "navigation@2"
+        },
+        {
+          "command": "sharepointExplorer.download",
+          "when": "view == sharepointExplorer.tree && viewItem == file",
+          "group": "navigation@3"
+        },
+        {
+          "command": "sharepointExplorer.disconnect",
+          "when": "view == sharepointExplorer.tree && viewItem == connection",
+          "group": "1_modification"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "sharepointExplorer.openAsset",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "SharePoint Explorer",
+      "properties": {
+        "sharepointExplorer.clientId": {
+          "type": "string",
+          "default": "14d82eec-204b-4c2f-b7e8-296a70dab67e",
+          "description": "Azure AD public client ID used for Microsoft Graph sign-in. The default is Microsoft Graph Command Line Tools. Override with your own app registration if your tenant blocks that app."
+        },
+        "sharepointExplorer.tenantId": {
+          "type": "string",
+          "default": "organizations",
+          "description": "Azure AD tenant ID or 'organizations' / 'common'."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "npx @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}
