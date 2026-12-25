@@ -1,3 +1,5 @@
+![](image/image1.png)
+
 # SharePoint Explorer
 
 Browse SharePoint Online sites, subsites, lists, document libraries, and files from Visual Studio Code.
