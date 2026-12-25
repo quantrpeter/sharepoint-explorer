@@ -16,8 +16,10 @@ export type AssetKind =
   | 'sitesFolder'
   | 'listsFolder'
   | 'librariesFolder'
+  | 'pagesFolder'
   | 'list'
   | 'library'
+  | 'pageLibrary'
   | 'folder'
   | 'file';
 
@@ -60,6 +62,11 @@ export interface DriveItemInfo {
   downloadUrl?: string;
 }
 
+export interface ListItemPage {
+  items: ListItemInfo[];
+  nextLink?: string;
+}
+
 export interface ListItemInfo {
   id: string;
   title: string;
@@ -77,6 +84,18 @@ export interface FileVersion {
   modified?: string;
   modifiedBy?: string;
   size?: number;
+}
+
+export interface ListPermission {
+  principal: string;
+  type: string;
+  roles: string[];
+}
+
+export interface ListSettings {
+  settings: Record<string, string>;
+  permissions: ListPermission[];
+  permissionError?: string;
 }
 
 export interface FilePreview {
@@ -113,16 +132,20 @@ export interface AssetViewModel {
   title: string;
   subtitle: string;
   webUrl?: string;
+  itemCount?: number;
   breadcrumbs: Breadcrumb[];
   site?: SiteInfo;
   lists?: ListInfo[];
   libraries?: ListInfo[];
+  pages?: ListInfo[];
   subsites?: SiteInfo[];
   items?: DriveItemInfo[];
   listItems?: ListItemInfo[];
+  listNextLink?: string;
   listColumns?: string[];
   file?: DriveItemInfo;
   preview?: FilePreview;
   versions?: FileVersion[];
   properties?: Record<string, string>;
+  listSettings?: ListSettings;
 }

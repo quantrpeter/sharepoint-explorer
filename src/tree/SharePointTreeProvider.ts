@@ -1,7 +1,10 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { ConnectionManager } from '../sharepoint/ConnectionManager';
 import { AssetKind, AssetRef, Connection, ListInfo, SiteInfo } from '../types';
 import { usableName } from '../util';
+
+type TreeIcon = vscode.ThemeIcon | vscode.Uri | { light: vscode.Uri; dark: vscode.Uri };
 
 export class SharePointTreeItem extends vscode.TreeItem {
   constructor(
@@ -11,7 +14,7 @@ export class SharePointTreeItem extends vscode.TreeItem {
     options?: {
       description?: string;
       tooltip?: string;
-      icon?: vscode.ThemeIcon;
+      icon?: TreeIcon;
       contextValue?: string;
       command?: vscode.Command;
     }
@@ -26,6 +29,20 @@ export class SharePointTreeItem extends vscode.TreeItem {
   }
 }
 
+const RESOURCE_ICONS: Record<string, string> = {
+  site: 'site.png',
+  folder: 'folder.png',
+  list: 'list.png',
+  library: 'docLib.png',
+  page: 'page.png'
+};
+
+function resourceIcon(name: keyof typeof RESOURCE_ICONS): vscode.Uri {
+  return vscode.Uri.file(path.join(resourceIconsRoot, RESOURCE_ICONS[name]));
+}
+
+let resourceIconsRoot = '';
+
 const EXPANSION_KEY = 'sharepointExplorer.expandedNodes';
 
 export class SharePointTreeProvider implements vscode.TreeDataProvider<SharePointTreeItem> {
@@ -37,6 +54,7 @@ export class SharePointTreeProvider implements vscode.TreeDataProvider<SharePoin
     private readonly connections: ConnectionManager,
     private readonly context: vscode.ExtensionContext
   ) {
+    resourceIconsRoot = path.join(context.extensionPath, 'resources');
     this.expanded = new Set(this.context.globalState.get<string[]>(EXPANSION_KEY, ['group:connections', 'group:sites']));
   }
 
@@ -131,27 +149,41 @@ export class SharePointTreeProvider implements vscode.TreeDataProvider<SharePoin
       return subsites.map((site) => siteItem(connection, site, false, this.collapsible(siteTreeId(connection, site), true)));
     }
 
-    if ((asset.kind === 'listsFolder' || asset.kind === 'librariesFolder') && asset.siteId) {
+    if ((asset.kind === 'listsFolder' || asset.kind === 'librariesFolder' || asset.kind === 'pagesFolder') && asset.siteId) {
       const client = this.connections.getClient(connection.id);
       const lists = await client.getLists(asset.siteId);
-      const filtered =
-        asset.kind === 'listsFolder'
-          ? lists.filter((list) => !isLibrary(list))
-          : lists.filter((list) => isLibrary(list));
-      return filtered.map((list) =>
-        listItem(connection, asset, list, this.collapsible(listTreeId(connection, asset, list), isLibrary(list)))
-      );
+      const filtered = lists.filter((list) => listBucket(list) === folderBucket(asset.kind));
+      return Promise.all(filtered.map(async (list) => {
+        const expandable = isDriveLibrary(list) && await this.libraryHasFolders(client, asset.siteId!, list.id);
+        return listItem(connection, asset, list, this.collapsible(listTreeId(connection, asset, list), expandable));
+      }));
     }
 
-    if ((asset.kind === 'library' || asset.kind === 'folder') && asset.siteId && asset.listId) {
+    if ((asset.kind === 'library' || asset.kind === 'pageLibrary' || asset.kind === 'folder') && asset.siteId && asset.listId) {
       const client = this.connections.getClient(connection.id);
       const items = await client.getDriveItems(asset.siteId, asset.listId, asset.kind === 'folder' ? asset.itemId : undefined);
-      return items
-        .filter((item) => item.isFolder)
-        .map((item) => driveItem(connection, asset, item, this.collapsible(folderTreeId(connection, asset, item), true)));
+      const folders = items.filter((item) => item.isFolder);
+      return Promise.all(folders.map(async (item) => {
+        const expandable = await this.libraryHasFolders(client, asset.siteId!, asset.listId!, item.id);
+        return driveItem(connection, asset, item, this.collapsible(folderTreeId(connection, asset, item), expandable));
+      }));
     }
 
     return [];
+  }
+
+  private async libraryHasFolders(
+    client: { getDriveItems(siteId: string, listId: string, folderId?: string): Promise<Array<{ isFolder: boolean }>> },
+    siteId: string,
+    listId: string,
+    folderId?: string
+  ): Promise<boolean> {
+    try {
+      const items = await client.getDriveItems(siteId, listId, folderId);
+      return items.some((item) => item.isFolder);
+    } catch {
+      return false;
+    }
   }
 
   private async siteChildren(connection: Connection, asset: AssetRef): Promise<SharePointTreeItem[]> {
@@ -169,14 +201,15 @@ export class SharePointTreeProvider implements vscode.TreeDataProvider<SharePoin
           asset,
           'sitesFolder',
           'Sites',
-          'folder',
+          'site',
           subsites.length,
           this.collapsible(groupFolderTreeId(connection, asset, 'sitesFolder', 'Sites'), true)
         )
       );
     }
-    const genericLists = lists.filter((list) => !isLibrary(list));
-    const libraries = lists.filter((list) => isLibrary(list));
+    const genericLists = lists.filter((list) => listBucket(list) === 'list');
+    const libraries = lists.filter((list) => listBucket(list) === 'library');
+    const pages = lists.filter((list) => listBucket(list) === 'page');
     if (genericLists.length) {
       children.push(
         folderGroup(
@@ -184,7 +217,7 @@ export class SharePointTreeProvider implements vscode.TreeDataProvider<SharePoin
           asset,
           'listsFolder',
           'Lists',
-          'list-unordered',
+          'list',
           genericLists.length,
           this.collapsible(groupFolderTreeId(connection, asset, 'listsFolder', 'Lists'), true)
         )
@@ -203,12 +236,47 @@ export class SharePointTreeProvider implements vscode.TreeDataProvider<SharePoin
         )
       );
     }
+    if (pages.length) {
+      children.push(
+        folderGroup(
+          connection,
+          asset,
+          'pagesFolder',
+          'Pages',
+          'page',
+          pages.length,
+          this.collapsible(groupFolderTreeId(connection, asset, 'pagesFolder', 'Pages'), true)
+        )
+      );
+    }
     return children;
   }
 }
 
-function isLibrary(list: ListInfo): boolean {
-  return list.template === 'documentLibrary' || list.template === 'webPageLibrary' || Boolean(list.driveId);
+type ListBucket = 'list' | 'library' | 'page';
+
+function listBucket(list: ListInfo): ListBucket {
+  if (list.template === 'webPageLibrary') {
+    return 'page';
+  }
+  if (list.template === 'documentLibrary' || Boolean(list.driveId)) {
+    return 'library';
+  }
+  return 'list';
+}
+
+function folderBucket(kind: AssetKind): ListBucket {
+  if (kind === 'pagesFolder') {
+    return 'page';
+  }
+  if (kind === 'librariesFolder') {
+    return 'library';
+  }
+  return 'list';
+}
+
+function isDriveLibrary(list: ListInfo): boolean {
+  return listBucket(list) !== 'list';
 }
 
 function groupItem(id: string, label: string, collapsibleState: vscode.TreeItemCollapsibleState): SharePointTreeItem {
@@ -267,7 +335,7 @@ function siteItem(
   };
   return new SharePointTreeItem(asset, label, collapsibleState, {
     tooltip: `${site.displayName}\n${site.url}`,
-    icon: new vscode.ThemeIcon('globe'),
+    icon: resourceIcon('site'),
     contextValue: 'site',
     command: openCommand(asset)
   });
@@ -278,7 +346,7 @@ function folderGroup(
   parent: AssetRef,
   kind: AssetKind,
   label: string,
-  icon: string,
+  icon: keyof typeof RESOURCE_ICONS,
   count: number,
   collapsibleState: vscode.TreeItemCollapsibleState
 ): SharePointTreeItem {
@@ -292,7 +360,7 @@ function folderGroup(
     collapsibleState,
     {
       description: String(count),
-      icon: new vscode.ThemeIcon(icon),
+      icon: resourceIcon(icon),
       contextValue: kind,
       command: openCommand({ ...parent, kind: 'site' })
     }
@@ -305,10 +373,10 @@ function listItem(
   list: ListInfo,
   collapsibleState: vscode.TreeItemCollapsibleState
 ): SharePointTreeItem {
-  const library = isLibrary(list);
+  const bucket = listBucket(list);
   const asset: AssetRef = {
     connectionId: connection.id,
-    kind: library ? 'library' : 'list',
+    kind: bucket === 'page' ? 'pageLibrary' : bucket === 'library' ? 'library' : 'list',
     siteId: parent.siteId,
     siteName: parent.siteName,
     siteUrl: parent.siteUrl,
@@ -324,8 +392,8 @@ function listItem(
     collapsibleState,
     {
       tooltip: `${list.displayName}\n${list.webUrl}`,
-      icon: new vscode.ThemeIcon(library ? (list.template === 'webPageLibrary' ? 'browser' : 'library') : 'list-flat'),
-      contextValue: library ? 'library' : 'list',
+      icon: resourceIcon(bucket === 'page' ? 'page' : bucket === 'library' ? 'library' : 'list'),
+      contextValue: bucket === 'page' ? 'pageLibrary' : bucket === 'library' ? 'library' : 'list',
       command: openCommand(asset)
     }
   );
@@ -357,7 +425,7 @@ function driveItem(
     collapsibleState,
     {
       tooltip: item.webUrl || item.name,
-      icon: new vscode.ThemeIcon(item.isFolder ? 'folder' : fileIcon(item.name)),
+      icon: item.isFolder ? resourceIcon('folder') : new vscode.ThemeIcon(fileIcon(item.name)),
       contextValue: item.isFolder ? 'folder' : 'file',
       command: openCommand(asset)
     }
@@ -381,7 +449,7 @@ function fileIcon(name: string): string {
 function openCommand(asset: AssetRef): vscode.Command {
   return {
     command: 'sharepointExplorer.openAsset',
-    title: 'Open Asset',
+    title: '',
     arguments: [asset]
   };
 }
@@ -415,7 +483,7 @@ function siteTreeId(connection: Connection, site: SiteInfo): string {
 function listTreeId(connection: Connection, parent: AssetRef, list: ListInfo): string {
   return treeId({
     connectionId: connection.id,
-    kind: isLibrary(list) ? 'library' : 'list',
+    kind: listBucket(list) === 'page' ? 'pageLibrary' : listBucket(list) === 'library' ? 'library' : 'list',
     siteId: parent.siteId,
     listId: list.id
   });

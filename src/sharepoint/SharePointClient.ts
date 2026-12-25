@@ -4,6 +4,8 @@ import {
   FileVersion,
   ListInfo,
   ListItemInfo,
+  ListItemPage,
+  ListSettings,
   SiteInfo
 } from '../types';
 
@@ -14,7 +16,10 @@ export interface SharePointClient {
   getLists(siteId: string): Promise<ListInfo[]>;
   getDriveItems(siteId: string, listId: string, folderId?: string): Promise<DriveItemInfo[]>;
   getDriveItem(siteId: string, listId: string, itemId: string): Promise<DriveItemInfo>;
-  getListItems(siteId: string, listId: string): Promise<ListItemInfo[]>;
+  getListItems(siteId: string, listId: string, query?: string, nextLink?: string): Promise<ListItemPage>;
+  getListItem(siteId: string, listId: string, itemId: string): Promise<ListItemInfo>;
+  getListSettings(siteId: string, listId: string): Promise<ListSettings>;
+  getListItemCount(siteId: string, listId: string): Promise<number>;
   getFilePreview(siteId: string, listId: string, itemId: string): Promise<FilePreview>;
   getFileVersions(siteId: string, listId: string, itemId: string): Promise<FileVersion[]>;
   downloadFile(siteId: string, listId: string, itemId: string): Promise<{ name: string; bytes: Uint8Array; mimeType: string }>;

@@ -1,13 +1,17 @@
 import * as vscode from 'vscode';
 import { ConnectionManager } from '../sharepoint/ConnectionManager';
-import { AssetRef, AssetViewModel, Breadcrumb, DriveItemInfo, ListInfo } from '../types';
+import { AssetRef, AssetViewModel, Breadcrumb, DriveItemInfo, ListInfo, ListSettings } from '../types';
 import { encodeNonce, formatBytes, formatDate } from '../util';
 
 export class AssetPanel {
-  static current: AssetPanel | undefined;
+  private static readonly panels = new Map<string, AssetPanel>();
   private readonly panel: vscode.WebviewPanel;
   private asset: AssetRef;
   private selectedFileId?: string;
+  private searchQuery = '';
+  private showSettings = false;
+  private listItems: import('../types').ListItemInfo[] = [];
+  private listNextLink?: string;
   private disposables: vscode.Disposable[] = [];
 
   static async show(
@@ -16,30 +20,34 @@ export class AssetPanel {
     asset: AssetRef,
     selectedFileId?: string
   ): Promise<void> {
-    if (AssetPanel.current) {
-      AssetPanel.current.asset = asset;
-      AssetPanel.current.selectedFileId = selectedFileId;
-      AssetPanel.current.panel.reveal(vscode.ViewColumn.One);
-      await AssetPanel.current.render({ listing: isListingAsset(asset) });
+    const key = panelKey(asset);
+    const existing = AssetPanel.panels.get(key);
+    if (existing) {
+      existing.asset = asset;
+      existing.selectedFileId = selectedFileId;
+      existing.panel.reveal(vscode.ViewColumn.Active);
+      await existing.render({ listing: isListingAsset(asset) });
       return;
     }
 
     const panel = vscode.window.createWebviewPanel(
       'sharepointExplorer.asset',
-      'SharePoint',
-      vscode.ViewColumn.One,
+      asset.listName || asset.itemName || asset.siteName || 'SharePoint',
+      vscode.ViewColumn.Active,
       {
         enableScripts: true,
         retainContextWhenHidden: true,
         localResourceRoots: [
           vscode.Uri.joinPath(context.extensionUri, 'media'),
+          vscode.Uri.joinPath(context.extensionUri, 'resources'),
           context.globalStorageUri
         ]
       }
     );
 
-    AssetPanel.current = new AssetPanel(panel, context, connections, asset, selectedFileId);
-    await AssetPanel.current.render({ listing: isListingAsset(asset) });
+    const view = new AssetPanel(panel, context, connections, asset, selectedFileId);
+    AssetPanel.panels.set(key, view);
+    await view.render({ listing: isListingAsset(asset) });
   }
 
   private constructor(
@@ -66,6 +74,9 @@ export class AssetPanel {
     }
     try {
       const model = await this.buildModel();
+      if (this.showSettings && this.asset.siteId && this.asset.listId && isListLike(this.asset.kind)) {
+        model.listSettings = await this.connections.getClient(this.asset.connectionId).getListSettings(this.asset.siteId, this.asset.listId);
+      }
       await this.attachLocalPreview(model);
       this.panel.title = model.title;
       this.panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sharepoint.svg');
@@ -86,8 +97,9 @@ export class AssetPanel {
     if (this.asset.kind === 'connection' || this.asset.kind === 'site' || this.asset.kind === 'sitesFolder') {
       const site = this.asset.siteId ? await client.getSite(this.asset.siteId) : await client.getRootSite();
       const [subsites, lists] = await Promise.all([client.getSubsites(site.id), client.getLists(site.id)]);
-      const libraries = lists.filter(isLibrary);
-      const generic = lists.filter((list) => !isLibrary(list));
+      const libraries = lists.filter((list) => listBucket(list) === 'library');
+      const pages = lists.filter((list) => listBucket(list) === 'page');
+      const generic = lists.filter((list) => listBucket(list) === 'list');
       return {
         asset: { ...this.asset, kind: 'site', siteId: site.id, siteName: site.displayName, siteUrl: site.url, webUrl: site.url },
         title: site.displayName,
@@ -97,25 +109,66 @@ export class AssetPanel {
         site,
         subsites,
         lists: generic,
-        libraries
+        libraries,
+        pages
       };
     }
 
     if (this.asset.kind === 'list' && this.asset.siteId && this.asset.listId) {
-      const items = await client.getListItems(this.asset.siteId, this.asset.listId);
+      const [page, itemCount] = await Promise.all([
+        client.getListItems(this.asset.siteId, this.asset.listId, this.searchQuery),
+        client.getListItemCount(this.asset.siteId, this.asset.listId)
+      ]);
+      this.listItems = page.items;
+      this.listNextLink = page.nextLink;
+      const items = this.listItems;
       const columns = collectColumns(items);
+      const selected = this.selectedFileId ? items.find((item) => item.id === this.selectedFileId) : undefined;
+      const detail = selected
+        ? await client.getListItem(this.asset.siteId, this.asset.listId, selected.id)
+        : undefined;
       return {
         asset: this.asset,
         title: this.asset.listName || 'List',
         subtitle: 'List',
+        itemCount,
         webUrl: this.asset.webUrl,
         breadcrumbs: assetCrumbs(connection.id, connection.name, this.asset),
         listItems: items,
+        listNextLink: this.listNextLink,
         listColumns: columns,
-        properties: {
+        properties: detail ? listItemProperties(detail) : {
           Name: this.asset.listName || 'List',
           Type: 'List',
           Items: String(items.length),
+          URL: this.asset.webUrl || ''
+        }
+      };
+    }
+
+    if (this.asset.kind === 'pageLibrary' && this.asset.siteId && this.asset.listId) {
+      const page = await client.getListItems(this.asset.siteId, this.asset.listId, this.searchQuery);
+      this.listItems = page.items;
+      this.listNextLink = page.nextLink;
+      const pages = this.listItems.filter((item) => isPageItem(item));
+      const columns = collectColumns(pages);
+      const selected = this.selectedFileId ? pages.find((item) => item.id === this.selectedFileId) : undefined;
+      const detail = selected
+        ? await client.getListItem(this.asset.siteId, this.asset.listId, selected.id)
+        : undefined;
+      return {
+        asset: this.asset,
+        title: this.asset.listName || 'Pages',
+        subtitle: 'Pages',
+        webUrl: this.asset.webUrl,
+        breadcrumbs: assetCrumbs(connection.id, connection.name, this.asset),
+        listItems: pages,
+        listNextLink: this.listNextLink,
+        listColumns: columns.length ? columns : ['Title'],
+        properties: detail ? listItemProperties(detail) : {
+          Name: this.asset.listName || 'Pages',
+          Type: 'Pages',
+          Items: String(pages.length),
           URL: this.asset.webUrl || ''
         }
       };
@@ -187,8 +240,29 @@ export class AssetPanel {
           this.selectedFileId = payload.id;
           await this.render({ listing: false });
           break;
+        case 'selectListItem':
+          this.selectedFileId = payload.id;
+          await this.render({ listing: false });
+          break;
+        case 'search':
+          this.searchQuery = payload.query || '';
+          this.selectedFileId = undefined;
+          this.listNextLink = undefined;
+          await this.render({ listing: false });
+          break;
+        case 'loadMore':
+          await this.loadMoreListItems();
+          break;
+        case 'showSettings':
+          this.showSettings = true;
+          await this.render({ listing: false });
+          break;
+        case 'hideSettings':
+          this.showSettings = false;
+          await this.render({ listing: false });
+          break;
         case 'openBreadcrumb':
-          await AssetPanel.show(this.context, this.connections, JSON.parse(payload.asset) as AssetRef);
+              await AssetPanel.show(this.context, this.connections, JSON.parse(payload.asset) as AssetRef);
           break;
         case 'download':
           await this.download(payload.id);
@@ -220,6 +294,22 @@ export class AssetPanel {
     }
   }
 
+  private async loadMoreListItems(): Promise<void> {
+    if (!this.listNextLink || !this.asset.siteId || !this.asset.listId) {
+      return;
+    }
+    const client = this.connections.getClient(this.asset.connectionId);
+    const page = await client.getListItems(this.asset.siteId, this.asset.listId, this.searchQuery, this.listNextLink);
+    const incoming = this.asset.kind === 'pageLibrary' ? page.items.filter((item) => isPageItem(item)) : page.items;
+    this.listItems = [...this.listItems, ...incoming];
+    this.listNextLink = page.nextLink;
+    await this.panel.webview.postMessage({
+      type: 'listPage',
+      items: this.listItems,
+      nextLink: Boolean(this.listNextLink)
+    });
+  }
+
   private async openItem(id: string, kind: string, name: string, webUrl?: string): Promise<void> {
     if (kind === 'folder') {
       this.selectedFileId = undefined;
@@ -244,7 +334,7 @@ export class AssetPanel {
       return;
     }
 
-    if (kind === 'site' || kind === 'list' || kind === 'library') {
+    if (kind === 'site' || kind === 'list' || kind === 'library' || kind === 'pageLibrary') {
       const next: AssetRef = {
         connectionId: this.asset.connectionId,
         kind: kind as AssetRef['kind'],
@@ -420,8 +510,19 @@ export class AssetPanel {
     const nonce = encodeNonce();
     const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'webview.css'));
     const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'webview.js'));
+    const icons = {
+      site: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'resources', 'site.png')).toString(),
+      folder: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'resources', 'folder.png')).toString(),
+      list: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'resources', 'list.png')).toString(),
+      library: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'resources', 'docLib.png')).toString(),
+      page: webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'resources', 'page.png')).toString()
+    };
     const state = JSON.stringify({
       model,
+      icons,
+      query: this.searchQuery,
+      showSettings: this.showSettings,
+      hasMore: Boolean(this.listNextLink),
       selectedFileId: this.selectedFileId || model.file?.id
     }).replace(/</g, '\\u003c');
 
@@ -480,7 +581,11 @@ export class AssetPanel {
   }
 
   private dispose(): void {
-    AssetPanel.current = undefined;
+    for (const [key, panel] of AssetPanel.panels) {
+      if (panel === this) {
+        AssetPanel.panels.delete(key);
+      }
+    }
     this.panel.dispose();
     while (this.disposables.length) {
       this.disposables.pop()?.dispose();
@@ -488,12 +593,63 @@ export class AssetPanel {
   }
 }
 
+function panelKey(asset: AssetRef): string {
+  if (asset.kind === 'list' || asset.kind === 'pageLibrary' || asset.kind === 'library') {
+    return [asset.connectionId, asset.kind, asset.siteId, asset.listId].join(':');
+  }
+  if (asset.kind === 'folder' || asset.kind === 'file') {
+    return [asset.connectionId, asset.siteId, asset.listId, asset.kind, asset.itemId].join(':');
+  }
+  return [asset.connectionId, asset.kind, asset.siteId || asset.webUrl || 'root'].join(':');
+}
+
+function isListLike(kind: AssetRef['kind']): boolean {
+  return kind === 'list' || kind === 'library' || kind === 'pageLibrary';
+}
+
 function isListingAsset(asset: AssetRef): boolean {
   return asset.kind !== 'file';
 }
 
-function isLibrary(list: ListInfo): boolean {
-  return list.template === 'documentLibrary' || list.template === 'webPageLibrary' || Boolean(list.driveId);
+type ListBucket = 'list' | 'library' | 'page';
+
+function listBucket(list: ListInfo): ListBucket {
+  if (list.template === 'webPageLibrary') {
+    return 'page';
+  }
+  if (list.template === 'documentLibrary' || Boolean(list.driveId)) {
+    return 'library';
+  }
+  return 'list';
+}
+
+function isPageItem(item: { title: string; contentType?: string; fields: Record<string, string> }): boolean {
+  const contentType = (item.contentType || item.fields.ContentType || '').toLowerCase();
+  const name = item.fields.FileLeafRef || item.fields.LinkFilename || item.title;
+  if (contentType.includes('folder')) {
+    return false;
+  }
+  return name.toLowerCase().endsWith('.aspx') || contentType.includes('page') || contentType.includes('wiki');
+}
+
+function listItemProperties(item: { title: string; webUrl?: string; modified?: string; modifiedBy?: string; created?: string; createdBy?: string; contentType?: string; fields: Record<string, string> }): Record<string, string> {
+  const properties: Record<string, string> = {
+    Title: item.title,
+    'Content Type': item.contentType || item.fields.ContentType || '',
+    Created: item.created || item.fields.Created || '',
+    'Created By': item.createdBy || item.fields.Author || '',
+    Modified: item.modified || item.fields.Modified || '',
+    'Modified By': item.modifiedBy || item.fields.Editor || ''
+  };
+  for (const [key, value] of Object.entries(item.fields)) {
+    if (!(key in properties) && value) {
+      properties[key] = value;
+    }
+  }
+  if (item.webUrl) {
+    properties.URL = item.webUrl;
+  }
+  return properties;
 }
 
 function siteCrumbs(

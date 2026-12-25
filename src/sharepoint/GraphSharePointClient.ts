@@ -5,6 +5,8 @@ import {
   FileVersion,
   ListInfo,
   ListItemInfo,
+  ListItemPage,
+  ListSettings,
   SiteInfo
 } from '../types';
 import {
@@ -37,6 +39,30 @@ interface GraphList {
   drive?: { id: string };
 }
 
+interface GraphListDetails {
+  name?: string;
+  displayName?: string;
+  description?: string;
+  webUrl?: string;
+  createdDateTime?: string;
+  lastModifiedDateTime?: string;
+  list?: { template?: string; hidden?: boolean; contentTypesEnabled?: boolean };
+}
+
+interface GraphListCount {
+  '@odata.count'?: number;
+}
+
+interface GraphPermission {
+  roles?: string[];
+  grantedTo?: { user?: { displayName?: string } };
+  grantedToV2?: {
+    user?: { displayName?: string };
+    group?: { displayName?: string };
+    siteGroup?: { displayName?: string };
+  };
+}
+
 interface GraphDriveItem {
   id: string;
   name: string;
@@ -50,6 +76,13 @@ interface GraphDriveItem {
   lastModifiedBy?: { user?: { displayName?: string } };
   createdBy?: { user?: { displayName?: string } };
   '@microsoft.graph.downloadUrl'?: string;
+}
+
+interface GraphColumn {
+  name?: string;
+  hidden?: boolean;
+  readOnly?: boolean;
+  text?: Record<string, unknown>;
 }
 
 interface GraphListItem {
@@ -116,24 +149,108 @@ export class GraphSharePointClient implements SharePointClient {
     return this.mapDriveItem(item);
   }
 
-  async getListItems(siteId: string, listId: string): Promise<ListItemInfo[]> {
-    const items = await this.graphAll<GraphListItem>(
-      `/sites/${siteId}/lists/${listId}/items?$expand=fields&$top=200`
+  async getListItems(siteId: string, listId: string, query?: string, nextLink?: string): Promise<ListItemPage> {
+    const search = query?.trim();
+    const filter = !nextLink && search ? await this.listSearchFilter(siteId, listId, search) : '';
+    const path = nextLink
+      ? nextLink
+      : filter
+        ? `/sites/${siteId}/lists/${listId}/items?$expand=fields&$top=100&$filter=${encodeURIComponent(filter)}`
+        : `/sites/${siteId}/lists/${listId}/items?$expand=fields&$top=100`;
+    const page = await this.graphPage<GraphListItem>(
+      path,
+      filter ? { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' } : undefined
     );
-    return items.map((item) => {
-      const fields = stringifyFields(item.fields || {});
-      return {
-        id: item.id,
-        title: fields.Title || fields.LinkTitle || fields.FileLeafRef || `Item ${item.id}`,
-        webUrl: item.webUrl,
-        modified: item.lastModifiedDateTime,
-        modifiedBy: item.lastModifiedBy?.user?.displayName,
-        created: item.createdDateTime,
-        createdBy: item.createdBy?.user?.displayName,
-        contentType: item.contentType?.name,
-        fields
-      };
-    });
+    return {
+      items: page.items.map((item) => this.mapListItem(item)),
+      nextLink: page.nextLink
+    };
+  }
+
+  async getListItem(siteId: string, listId: string, itemId: string): Promise<ListItemInfo> {
+    const item = await this.graph<GraphListItem>(
+      `/sites/${siteId}/lists/${listId}/items/${itemId}?$expand=fields`
+    );
+    const fields = stringifyFields(item.fields || {});
+    return {
+      id: item.id,
+      title: fields.Title || fields.LinkTitle || fields.FileLeafRef || `Item ${item.id}`,
+      webUrl: item.webUrl,
+      modified: item.lastModifiedDateTime,
+      modifiedBy: item.lastModifiedBy?.user?.displayName,
+      created: item.createdDateTime,
+      createdBy: item.createdBy?.user?.displayName,
+      contentType: item.contentType?.name,
+      fields
+    };
+  }
+
+  async getListSettings(siteId: string, listId: string): Promise<ListSettings> {
+    const list = await this.graph<GraphListDetails>(
+      `/sites/${siteId}/lists/${listId}?$select=displayName,name,description,webUrl,createdDateTime,lastModifiedDateTime,list`
+    );
+    const info = list.list || {};
+    const settings: Record<string, string> = {
+      'Display name': list.displayName || '',
+      Name: list.name || '',
+      Description: list.description || '',
+      Template: info.template || '',
+      'Content types enabled': yesNo(info.contentTypesEnabled),
+      Hidden: yesNo(info.hidden),
+      URL: list.webUrl || ''
+    };
+    if (list.createdDateTime) {
+      settings.Created = list.createdDateTime;
+    }
+    if (list.lastModifiedDateTime) {
+      settings.Modified = list.lastModifiedDateTime;
+    }
+    try {
+      settings.Items = String(await this.getListItemCount(siteId, listId));
+    } catch {
+      // Item count is optional if the list does not return @odata.count.
+    }
+
+    let permissions: ListSettings['permissions'] = [];
+    let permissionError: string | undefined;
+    try {
+      const response = await this.graph<{ value?: GraphPermission[] }>(`/sites/${siteId}/lists/${listId}/permissions`);
+      permissions = (response.value || []).map((permission) => ({
+        principal: permission.grantedToV2?.user?.displayName
+          || permission.grantedToV2?.group?.displayName
+          || permission.grantedToV2?.siteGroup?.displayName
+          || permission.grantedTo?.user?.displayName
+          || 'Unknown',
+        type: permission.grantedToV2?.group
+          ? 'Group'
+          : permission.grantedToV2?.siteGroup
+            ? 'SharePoint group'
+            : 'User',
+        roles: permission.roles || []
+      }));
+    } catch (error) {
+      permissionError = error instanceof Error ? error.message : String(error);
+    }
+
+    return { settings, permissions, permissionError };
+  }
+
+  async getListItemCount(siteId: string, listId: string): Promise<number> {
+    try {
+      const counted = await this.graph<GraphListCount>(
+        `/sites/${siteId}/lists/${listId}/items?$count=true&$top=1&$select=id`,
+        undefined,
+        { ConsistencyLevel: 'eventual' }
+      );
+      if (typeof counted['@odata.count'] === 'number') {
+        return counted['@odata.count'];
+      }
+    } catch {
+      // Fall back to paging the item ids.
+    }
+
+    const items = await this.graphAll<{ id: string }>(`/sites/${siteId}/lists/${listId}/items?$select=id&$top=999`);
+    return items.length;
   }
 
   async getFilePreview(siteId: string, listId: string, itemId: string): Promise<FilePreview> {
@@ -382,13 +499,14 @@ export class GraphSharePointClient implements SharePointClient {
     };
   }
 
-  private async graph<T>(path: string, init?: RequestInit): Promise<T> {
+  private async graph<T>(path: string, init?: RequestInit, extraHeaders?: Record<string, string>): Promise<T> {
     return this.withTokenRetry(async (token) => {
       const response = await fetch(`https://graph.microsoft.com/v1.0${path}`, {
         ...init,
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
+          ...(extraHeaders || {}),
           ...(init?.headers || {})
         }
       });
@@ -403,13 +521,62 @@ export class GraphSharePointClient implements SharePointClient {
     });
   }
 
-  private async graphAll<T>(path: string): Promise<T[]> {
+  private async listSearchFilter(siteId: string, listId: string, query: string): Promise<string> {
+    const escaped = query.replace(/'/g, "''");
+    const columns = await this.graphAll<GraphColumn>(
+      `/sites/${siteId}/lists/${listId}/columns?$select=name,text,hidden,readOnly`
+    );
+    const names = columns
+      .filter((column) => column.text && !column.hidden && column.name && !column.name.startsWith('_'))
+      .map((column) => column.name as string);
+    const searchable = names.length ? names.slice(0, 12) : ['Title'];
+    return searchable.map((name) => `fields/${name} eq '${escaped}'`).join(' or ');
+  }
+
+  private mapListItem(item: GraphListItem): ListItemInfo {
+    const fields = stringifyFields(item.fields || {});
+    return {
+      id: item.id,
+      title: fields.Title || fields.LinkTitle || fields.FileLeafRef || `Item ${item.id}`,
+      webUrl: item.webUrl,
+      modified: item.lastModifiedDateTime,
+      modifiedBy: item.lastModifiedBy?.user?.displayName,
+      created: item.createdDateTime,
+      createdBy: item.createdBy?.user?.displayName,
+      contentType: item.contentType?.name,
+      fields
+    };
+  }
+
+  private async graphPage<T>(path: string, extraHeaders?: Record<string, string>): Promise<{ items: T[]; nextLink?: string }> {
+    return this.withTokenRetry(async (token) => {
+      const url = path.startsWith('http') ? path : `https://graph.microsoft.com/v1.0${path}`;
+      const response = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(extraHeaders || {})
+        }
+      });
+      if (!response.ok) {
+        throw new Error(parseGraphError(await response.text(), response.status));
+      }
+      const json = (await response.json()) as { value?: T[]; '@odata.nextLink'?: string };
+      return { items: json.value || [], nextLink: json['@odata.nextLink'] };
+    });
+  }
+
+  private async graphAll<T>(path: string, extraHeaders?: Record<string, string>): Promise<T[]> {
     return this.withTokenRetry(async (token) => {
       const items: T[] = [];
       let next: string | undefined = path.startsWith('http') ? path : `https://graph.microsoft.com/v1.0${path}`;
 
       while (next) {
-        const response = await fetch(next, { headers: { Authorization: `Bearer ${token}` } });
+        const response = await fetch(next, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(extraHeaders || {})
+          }
+        });
         if (!response.ok) {
           const text = await response.text();
           throw new Error(parseGraphError(text, response.status));
@@ -459,6 +626,13 @@ function stringifyFields(fields: Record<string, unknown>): Record<string, string
     }
   }
   return out;
+}
+
+function yesNo(value: boolean | undefined): string {
+  if (value === undefined) {
+    return '';
+  }
+  return value ? 'Yes' : 'No';
 }
 
 function hostnameLabel(url: string): string | undefined {

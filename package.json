@@ -2,7 +2,7 @@
   "name": "sharepoint-explorer",
   "displayName": "SharePoint Explorer",
   "description": "Browse SharePoint Online sites, subsites, lists, document libraries, and files from VS Code.",
-  "version": "0.1.1",
+  "version": "0.1.8",
   "publisher": "hongkongprogrammingsociety",
   "license": "MIT",
   "engines": {
@@ -19,10 +19,10 @@
     "explorer"
   ],
   "icon": "resources/icon.png",
-	"repository": {
-		"type": "git",
-		"url": "https://github.com/quantrpeter/sharepoint-explorer"
-	},
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/quantrpeter/sharepoint-explorer"
+  },
   "activationEvents": [
     "onView:sharepointExplorer.tree",
     "onCommand:sharepointExplorer.connect"
@@ -121,18 +121,13 @@
       ],
       "view/item/context": [
         {
-          "command": "sharepointExplorer.openAsset",
-          "when": "view == sharepointExplorer.tree && viewItem =~ /site|list|library|folder|file/",
-          "group": "inline@1"
-        },
-        {
           "command": "sharepointExplorer.openInBrowser",
-          "when": "view == sharepointExplorer.tree && viewItem =~ /connection|site|list|library|folder|file/",
+          "when": "view == sharepointExplorer.tree && viewItem =~ /connection|site|list|library|pageLibrary|folder|file/",
           "group": "navigation@1"
         },
         {
           "command": "sharepointExplorer.copyLink",
-          "when": "view == sharepointExplorer.tree && viewItem =~ /connection|site|list|library|folder|file/",
+          "when": "view == sharepointExplorer.tree && viewItem =~ /connection|site|list|library|pageLibrary|folder|file/",
           "group": "navigation@2"
         },
         {
@@ -174,7 +169,8 @@
     "compile": "node esbuild.js",
     "watch": "node esbuild.js --watch",
     "typecheck": "tsc --noEmit",
-    "package": "npx @vscode/vsce package --no-dependencies"
+    "package": "npx @vscode/vsce package --no-dependencies",
+    "install": "npm version patch --no-git-tag-version && rm -fr *.vsix && npm run compile && vsce package && \"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" --install-extension ./sharepoint-explorer-*.vsix --force"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

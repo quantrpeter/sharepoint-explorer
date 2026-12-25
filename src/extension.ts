@@ -81,7 +81,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!asset || asset.kind === 'group') {
         return;
       }
-      if (asset.kind === 'sitesFolder' || asset.kind === 'listsFolder' || asset.kind === 'librariesFolder') {
+      if (asset.kind === 'sitesFolder' || asset.kind === 'listsFolder' || asset.kind === 'librariesFolder' || asset.kind === 'pagesFolder') {
         await AssetPanel.show(context, connections, { ...asset, kind: 'site' });
         return;
       }

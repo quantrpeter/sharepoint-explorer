@@ -2,8 +2,13 @@
   const vscode = acquireVsCodeApi();
   const state = window.__SPE_STATE__ || {};
   const model = state.model;
+  const icons = state.icons || {};
   const persisted = vscode.getState() || {};
-  let query = '';
+  let query = state.query || '';
+  let showSettings = Boolean(state.showSettings);
+  let hasMore = Boolean(state.hasMore);
+  let loadingMore = false;
+  let searchTimer;
   let tab = 'preview';
   let selectedId = state.selectedFileId || (model.file && model.file.id);
   let splitRatio = typeof persisted.splitRatio === 'number' ? persisted.splitRatio : 0.34;
@@ -12,6 +17,18 @@
   window.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'previewLoading') {
       showPreviewLoading();
+    }
+    if (event.data && event.data.type === 'listPage') {
+      model.listItems = event.data.items || [];
+      hasMore = Boolean(event.data.nextLink);
+      loadingMore = false;
+      const wrap = app.querySelector('.table-wrap');
+      const scrollTop = wrap ? wrap.scrollTop : 0;
+      render();
+      const nextWrap = app.querySelector('.table-wrap');
+      if (nextWrap) {
+        nextWrap.scrollTop = scrollTop;
+      }
     }
   });
   render();
@@ -44,12 +61,23 @@
   function renderHeader() {
     const header = el('div', 'header');
     const icon = el('div', 'header-icon');
-    icon.textContent = iconForKind(model.asset.kind, model.file && model.file.name);
+    const iconSrc = iconForKind(model.asset.kind, model.file && model.file.name);
+    if (iconSrc) {
+      const image = document.createElement('img');
+      image.src = iconSrc;
+      image.alt = '';
+      icon.appendChild(image);
+    }
     const text = document.createElement('div');
     const title = document.createElement('h1');
     title.textContent = model.title;
     const meta = el('div', 'meta');
     meta.appendChild(span(model.subtitle));
+    if (model.listItems) {
+      const count = typeof model.itemCount === 'number' ? model.itemCount : model.listItems.length;
+      meta.appendChild(span('|'));
+      meta.appendChild(span(count + (count === 1 ? ' item' : ' items')));
+    }
     if (model.asset.pathLabels && model.asset.pathLabels.length) {
       meta.appendChild(span('|'));
       meta.appendChild(span(model.asset.pathLabels.slice(1).join('/') || model.asset.pathLabels.join('/')));
@@ -85,9 +113,18 @@
     } else if (model.listItems) {
       bar.appendChild(button('New', 'primary', () => vscode.postMessage({ type: 'newItem' })));
     }
-    bar.appendChild(button('Download', '', () => vscode.postMessage({ type: 'download', payload: { id: selectedId || '' } })));
+    if (model.asset.listId && (model.asset.kind === 'list' || model.asset.kind === 'library' || model.asset.kind === 'pageLibrary')) {
+      bar.appendChild(button(showSettings ? 'Items' : 'Settings', '', () => {
+        vscode.postMessage({ type: showSettings ? 'hideSettings' : 'showSettings' });
+      }));
+    }
+    if (!model.listItems) {
+      bar.appendChild(button('Download', '', () => vscode.postMessage({ type: 'download', payload: { id: selectedId || '' } })));
+    }
     bar.appendChild(button('Sync', '', () => vscode.postMessage({ type: 'refresh' })));
-    bar.appendChild(button('Open in Browser', '', () => vscode.postMessage({ type: 'openInBrowser', payload: { url: model.webUrl || '' } })));
+    if (!model.listItems) {
+      bar.appendChild(button('Open in Browser', '', () => vscode.postMessage({ type: 'openInBrowser', payload: { url: model.webUrl || '' } })));
+    }
     bar.appendChild(button('Copy Link', '', () => vscode.postMessage({ type: 'copyLink', payload: { url: model.webUrl || '' } })));
     bar.appendChild(el('div', 'spacer'));
     if (model.items || model.listItems) {
@@ -96,7 +133,14 @@
       search.placeholder = 'Search in ' + model.title;
       search.value = query;
       search.addEventListener('input', () => {
-        query = search.value.toLowerCase();
+        query = search.value;
+        if (model.listItems) {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            vscode.postMessage({ type: 'search', payload: { query: query } });
+          }, 350);
+          return;
+        }
         render();
         const next = app.querySelector('.search');
         if (next) {
@@ -115,12 +159,12 @@
       main.appendChild(renderSite());
       return main;
     }
+    if (showSettings && model.listSettings) {
+      main.appendChild(renderListSettings(model.listSettings));
+      return main;
+    }
     if (model.listItems) {
-      if (model.properties) {
-        main.appendChild(renderSplit(renderList(), renderPreviewShell(false)));
-      } else {
-        main.appendChild(renderList());
-      }
+      main.appendChild(renderSplit(renderList(), renderItemDetails()));
       return main;
     }
     if (model.items) {
@@ -151,6 +195,7 @@
     addCards(wrap, 'Subsites', model.subsites || [], 'site');
     addCards(wrap, 'Lists', model.lists || [], 'list');
     addCards(wrap, 'Document Libraries', model.libraries || [], 'library');
+    addCards(wrap, 'Pages', model.pages || [], 'pageLibrary');
     return wrap;
   }
 
@@ -234,12 +279,13 @@
   function renderList() {
     const wrap = el('div', 'table-wrap');
     const columns = model.listColumns || ['Title'];
-    const items = (model.listItems || []).filter((item) => {
-      if (!query) {
-        return true;
-      }
-      return JSON.stringify(item).toLowerCase().includes(query);
-    });
+    const items = model.listItems || [];
+    if (!items.length) {
+      const empty = el('div', 'empty');
+      empty.textContent = query ? 'No matching items.' : 'This list is empty.';
+      wrap.appendChild(empty);
+      return wrap;
+    }
     const table = document.createElement('table');
     const head = document.createElement('thead');
     const headRow = document.createElement('tr');
@@ -258,16 +304,136 @@
         td.textContent = item.fields[column] || (column === 'Title' ? item.title : '—');
         row.appendChild(td);
       });
+      if (item.id === selectedId) {
+        row.className = 'selected';
+      }
       row.addEventListener('click', () => {
-        if (item.webUrl) {
-          vscode.postMessage({ type: 'openInBrowser', payload: { url: item.webUrl } });
-        }
+        body.querySelectorAll('tr.selected').forEach((selectedRow) => selectedRow.classList.remove('selected'));
+        row.classList.add('selected');
+        vscode.postMessage({
+          type: 'selectListItem',
+          payload: { id: item.id, name: item.title || '', webUrl: item.webUrl || '' }
+        });
       });
       body.appendChild(row);
     });
     table.appendChild(body);
     wrap.appendChild(table);
+    if (hasMore) {
+      const more = el('div', 'load-more');
+      more.textContent = loadingMore ? 'Loading…' : 'Scroll to load more';
+      wrap.appendChild(more);
+    }
+    wrap.addEventListener('scroll', () => {
+      if (!hasMore || loadingMore) {
+        return;
+      }
+      if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 40) {
+        loadingMore = true;
+        const more = wrap.querySelector('.load-more');
+        if (more) {
+          more.textContent = 'Loading…';
+        }
+        vscode.postMessage({ type: 'loadMore' });
+      }
+    });
     return wrap;
+  }
+
+  function renderListSettings(settings) {
+    const wrap = el('div', 'settings');
+    const heading = el('div', 'section-title');
+    heading.textContent = 'List settings';
+    wrap.appendChild(heading);
+    wrap.appendChild(renderPropertyTable(settings.settings || {}));
+
+    const permissionsHeading = el('div', 'section-title');
+    permissionsHeading.textContent = 'Permissions';
+    wrap.appendChild(permissionsHeading);
+    if (settings.permissionError) {
+      const note = el('div', 'empty');
+      note.textContent = settings.permissionError;
+      wrap.appendChild(note);
+    } else if (!settings.permissions || !settings.permissions.length) {
+      const note = el('div', 'empty');
+      note.textContent = 'No unique permissions. This list inherits permissions from the site.';
+      wrap.appendChild(note);
+    } else {
+      const table = document.createElement('table');
+      table.innerHTML = '<thead><tr><th>Name</th><th>Type</th><th>Permission levels</th></tr></thead>';
+      const body = document.createElement('tbody');
+      settings.permissions.forEach((permission) => {
+        const row = document.createElement('tr');
+        row.innerHTML =
+          '<td>' + escapeHtml(permission.principal) + '</td>' +
+          '<td>' + escapeHtml(permission.type) + '</td>' +
+          '<td>' + escapeHtml((permission.roles || []).join(', ') || '—') + '</td>';
+        body.appendChild(row);
+      });
+      table.appendChild(body);
+      wrap.appendChild(table);
+    }
+    return wrap;
+  }
+
+  function renderPropertyTable(properties, filter) {
+    const list = document.createElement('dl');
+    list.className = 'props';
+    const needle = (filter || '').trim().toLowerCase();
+    const entries = Object.entries(properties).filter(([key, value]) => {
+      if (!needle) {
+        return true;
+      }
+      return key.toLowerCase().includes(needle) || String(value || '').toLowerCase().includes(needle);
+    });
+    if (!entries.length) {
+      const empty = el('div', 'empty');
+      empty.textContent = 'No matching properties.';
+      return empty;
+    }
+    entries.forEach(([key, value]) => {
+      const dt = document.createElement('dt');
+      dt.textContent = key;
+      const dd = document.createElement('dd');
+      dd.textContent = value || '—';
+      list.appendChild(dt);
+      list.appendChild(dd);
+    });
+    return list;
+  }
+
+  function renderItemDetails() {
+    const preview = el('div', 'preview');
+    const bar = el('div', 'preview-bar');
+    const title = el('div', 'preview-title');
+    title.textContent = selectedId ? 'Item properties' : 'Properties';
+    bar.appendChild(title);
+    if (selectedId) {
+      const filter = document.createElement('input');
+      filter.className = 'search property-filter';
+      filter.placeholder = 'Filter properties';
+      filter.addEventListener('input', () => {
+        const body = preview.querySelector('.preview-body');
+        if (!body) {
+          return;
+        }
+        body.innerHTML = '';
+        body.appendChild(renderPropertyTable(model.properties || {}, filter.value));
+      });
+      bar.appendChild(el('div', 'spacer'));
+      bar.appendChild(filter);
+    }
+    preview.appendChild(bar);
+    const body = el('div', 'preview-body');
+    if (!selectedId) {
+      const empty = el('div', 'empty');
+      empty.textContent = 'Select an item to view its properties.';
+      body.appendChild(empty);
+    } else {
+      body.appendChild(renderProperties());
+    }
+    preview.appendChild(body);
+    return preview;
   }
 
   function renderPreviewShell(showFileActions) {
@@ -361,17 +527,7 @@
   }
 
   function renderProperties() {
-    const list = document.createElement('dl');
-    list.className = 'props';
-    Object.entries(model.properties || {}).forEach(([key, value]) => {
-      const dt = document.createElement('dt');
-      dt.textContent = key;
-      const dd = document.createElement('dd');
-      dd.textContent = value || '—';
-      list.appendChild(dt);
-      list.appendChild(dd);
-    });
-    return list;
+    return renderPropertyTable(model.properties || {});
   }
 
   function renderVersions() {
@@ -455,17 +611,20 @@
     return node;
   }
 
-  function iconForKind(kind, name) {
-    if (kind === 'file') {
-      return fileGlyph({ name: name || '', isFolder: false });
+  function iconForKind(kind) {
+    if (kind === 'list' || kind === 'listsFolder') {
+      return icons.list;
     }
-    if (kind === 'list') {
-      return '☰';
+    if (kind === 'pageLibrary' || kind === 'pagesFolder') {
+      return icons.page;
+    }
+    if (kind === 'folder' || kind === 'sitesFolder') {
+      return icons.folder;
     }
     if (kind === 'site' || kind === 'connection') {
-      return '◉';
+      return icons.site;
     }
-    return '📁';
+    return icons.library;
   }
 
   function fileGlyph(item) {
