@@ -10,6 +10,7 @@
   let loadingMore = false;
   let searchTimer;
   let tab = 'preview';
+  let siteTab = state.siteTab || persisted.siteTab || 'contents';
   let selectedId = state.selectedFileId || (model.file && model.file.id);
   let splitRatio = typeof persisted.splitRatio === 'number' ? persisted.splitRatio : 0.34;
 
@@ -17,6 +18,9 @@
   window.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'previewLoading') {
       showPreviewLoading();
+    }
+    if (event.data && event.data.type === 'tabLoading') {
+      showTabLoading(event.data.label);
     }
     if (event.data && event.data.type === 'listPage') {
       model.listItems = event.data.items || [];
@@ -37,7 +41,11 @@
     app.innerHTML = '';
     app.appendChild(renderCrumbs());
     app.appendChild(renderHeader());
-    app.appendChild(renderToolbar());
+    if (model.site) {
+      app.appendChild(renderSiteTabs());
+    } else {
+      app.appendChild(renderToolbar());
+    }
     app.appendChild(renderMain());
     applySplit();
   }
@@ -59,7 +67,7 @@
   }
 
   function renderHeader() {
-    const header = el('div', 'header');
+    const header = el('div', model.site ? 'header no-toolbar' : 'header');
     const icon = el('div', 'header-icon');
     const iconSrc = iconForKind(model.asset.kind, model.file && model.file.name);
     if (iconSrc) {
@@ -183,38 +191,551 @@
     return main;
   }
 
+  function renderSiteTabs() {
+    const bar = el('div', 'site-tabs');
+    [
+      ['contents', 'Contents'],
+      ['lifecycle', 'Lifecycle'],
+      ['ownership', 'Ownership'],
+      ['sharing', 'Sharing'],
+      ['architecture', 'Architecture'],
+      ['storage', 'Storage']
+    ].forEach(([id, label]) => {
+      const buttonEl = el('button', 'tab' + (siteTab === id ? ' active' : ''));
+      buttonEl.textContent = label;
+      buttonEl.addEventListener('click', () => {
+        siteTab = id;
+        bar.querySelectorAll('.tab').forEach((tabButton) => tabButton.classList.remove('active'));
+        buttonEl.classList.add('active');
+        vscode.setState(Object.assign({}, vscode.getState() || {}, { siteTab: siteTab }));
+        showTabLoading(id === 'contents' ? 'Loading site…' : 'Loading site administration…');
+        vscode.postMessage({ type: 'siteTab', payload: { tab: id } });
+      });
+      bar.appendChild(buttonEl);
+    });
+    return bar;
+  }
+
   function renderSite() {
     const wrap = document.createElement('div');
     wrap.style.overflow = 'auto';
     wrap.style.flex = '1';
+    if (siteTab !== 'contents') {
+      wrap.appendChild(renderSiteAdmin());
+      return wrap;
+    }
     if (model.site.description) {
       const intro = el('div', 'empty');
       intro.textContent = model.site.description;
       wrap.appendChild(intro);
     }
+    const actions = el('div', 'site-create');
+    actions.appendChild(button('New list', 'primary', () => vscode.postMessage({ type: 'createList', payload: { template: 'genericList' } })));
+    actions.appendChild(button('New document library', '', () => vscode.postMessage({ type: 'createList', payload: { template: 'documentLibrary' } })));
+    wrap.appendChild(actions);
     addCards(wrap, 'Subsites', model.subsites || [], 'site');
-    addCards(wrap, 'Lists', model.lists || [], 'list');
-    addCards(wrap, 'Document Libraries', model.libraries || [], 'library');
+    addCards(wrap, 'Lists', model.lists || [], 'list', true);
+    addCards(wrap, 'Document Libraries', model.libraries || [], 'library', true);
     addCards(wrap, 'Pages', model.pages || [], 'pageLibrary');
     return wrap;
   }
 
-  function addCards(wrap, title, items, kind) {
-    if (!items.length) {
+  function renderSiteAdmin() {
+    const wrap = el('div', 'admin');
+    const admin = model.siteAdmin;
+    if (!admin) {
+      const loading = el('div', 'empty');
+      loading.textContent = 'Loading site administration…';
+      wrap.appendChild(loading);
+      return wrap;
+    }
+    if (admin.warnings && admin.warnings.length) {
+      const note = el('div', 'admin-warning');
+      note.textContent = admin.warnings.join(' ');
+      wrap.appendChild(note);
+    }
+    if (siteTab === 'lifecycle') {
+      wrap.appendChild(adminSection('Create & Delete', renderCreateDelete(admin)));
+      wrap.appendChild(adminSection('Restore & Purge', renderRestorePurge(admin)));
+      wrap.appendChild(adminSection('Lock State', renderLockState(admin)));
+      wrap.appendChild(adminSection('Site Swap', renderSiteSwap(admin)));
+    } else if (siteTab === 'ownership') {
+      wrap.appendChild(adminSection('Manage Site Admins', renderSiteAdmins(admin)));
+      wrap.appendChild(adminSection('Microsoft 365 Group Sync', renderGroupSync(admin)));
+    } else if (siteTab === 'sharing') {
+      wrap.appendChild(adminSection('External Sharing', renderExternalSharing(admin)));
+      wrap.appendChild(adminSection('Domain Restrictions', renderDomainRestrictions(admin)));
+      wrap.appendChild(adminSection('Default Links', renderDefaultLinks(admin)));
+      wrap.appendChild(adminSection('Sensitivity & Access', renderSensitivity(admin)));
+    } else if (siteTab === 'architecture') {
+      wrap.appendChild(adminSection('URL & Title', renderUrlTitle(admin)));
+      wrap.appendChild(adminSection('Hub Sites', renderHubSites(admin)));
+    } else if (siteTab === 'storage') {
+      wrap.appendChild(adminSection('Storage Quotas', renderStorage(admin)));
+      wrap.appendChild(adminSection('Custom Scripts', renderCustomScripts(admin)));
+      wrap.appendChild(adminSection('App & API Management', renderApps(admin)));
+    }
+    return wrap;
+  }
+
+  function adminSection(title, body) {
+    const section = el('div', 'admin-section');
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    section.appendChild(heading);
+    section.appendChild(body);
+    return section;
+  }
+
+  function renderCreateDelete(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help(admin.isSubsite
+      ? 'Delete this subsite, or provision a new Team, Communication, or Classic site.'
+      : 'Provision a Team site, Communication site, or Classic site, or delete this site collection.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Title', input('create-title', 'New site title')));
+    form.appendChild(field('Type', select('create-type', [
+      ['team', 'Team site'],
+      ['communication', 'Communication site'],
+      ['classic', 'Classic site']
+    ], 'team')));
+    form.appendChild(field('Alias or URL', input('create-url', 'alias or https://tenant.sharepoint.com/sites/name')));
+    form.appendChild(field('Owner email', input('create-owner', 'Required for classic sites')));
+    form.appendChild(button('Create site', 'primary', () => {
+      const type = valueOf('create-type');
+      const aliasOrUrl = valueOf('create-url');
+      adminAction('createSite', {
+        title: valueOf('create-title'),
+        type: type,
+        alias: aliasOrUrl,
+        url: aliasOrUrl.indexOf('http') === 0 ? aliasOrUrl : '',
+        owner: valueOf('create-owner'),
+        isPublic: 'false'
+      });
+    }));
+    body.appendChild(form);
+    if (!admin.isRoot) {
+      const danger = el('div', 'admin-form');
+      danger.appendChild(button(admin.isSubsite ? 'Delete this subsite' : 'Delete this site', '', () => adminAction('deleteSite', {
+        url: admin.siteUrl,
+        permanent: 'false',
+        subsite: admin.isSubsite ? 'true' : 'false'
+      })));
+      if (!admin.isSubsite) {
+        danger.appendChild(button('Delete and purge', '', () => adminAction('deleteSite', { url: admin.siteUrl, permanent: 'true', subsite: 'false' })));
+      }
+      body.appendChild(danger);
+    }
+    return body;
+  }
+
+  function renderRestorePurge(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Restore deleted sites from the Admin Center recycle bin within 93 days, or permanently purge them.'));
+    if (!admin.deletedSites.length) {
+      body.appendChild(help('No deleted sites were returned.'));
+      return body;
+    }
+    admin.deletedSites.forEach((site) => {
+      const row = el('div', 'admin-row');
+      const text = document.createElement('div');
+      text.innerHTML = '<strong>' + escapeHtml(site.title) + '</strong><div class="muted">' + escapeHtml(site.url) + '</div>';
+      row.appendChild(text);
+      row.appendChild(button('Restore', '', () => adminAction('restoreSite', { url: site.url })));
+      row.appendChild(button('Purge', '', () => adminAction('purgeSite', { url: site.url })));
+      body.appendChild(row);
+    });
+    return body;
+  }
+
+  function renderLockState(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Change the site lock state for maintenance, archiving, or compliance.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Lock state', select('lock-state', [
+      ['Unlock', 'Unlocked'],
+      ['ReadOnly', 'Read-only'],
+      ['NoAccess', 'No access'],
+      ['NoAdditions', 'No additions']
+    ], admin.lockState || 'Unlock')));
+    form.appendChild(button('Apply lock state', 'primary', () => adminAction('setLockState', { lockState: valueOf('lock-state') })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderSiteSwap(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Replace the tenant root site with another modern site. The current root site is archived at the URL you provide.'));
+    if (!admin.isRoot) {
+      body.appendChild(help('Open the tenant root site to run a site swap.'));
+      return body;
+    }
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Source site URL', input('swap-source', 'https://tenant.sharepoint.com/sites/newroot')));
+    form.appendChild(field('Archive URL', input('swap-archive', 'https://tenant.sharepoint.com/sites/archive-root')));
+    form.appendChild(button('Swap root site', 'primary', () => adminAction('swapRootSite', {
+      sourceUrl: valueOf('swap-source'),
+      archiveUrl: valueOf('swap-archive')
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderSiteAdmins(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Assign, change, or remove site collection administrators.'));
+    admin.admins.forEach((person) => {
+      const row = el('div', 'admin-row');
+      row.appendChild(span(person.name + (person.email ? ' · ' + person.email : '')));
+      row.appendChild(button('Remove', '', () => adminAction('removeAdmin', { login: person.loginName || person.email || '' })));
+      body.appendChild(row);
+    });
+    const form = el('div', 'admin-form');
+    form.appendChild(field('User email', input('admin-email', 'user@contoso.com')));
+    form.appendChild(button('Add administrator', 'primary', () => adminAction('addAdmin', { login: valueOf('admin-email') })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderGroupSync(admin) {
+    const body = document.createElement('div');
+    if (!admin.groupId) {
+      body.appendChild(help('This site is not connected to a Microsoft 365 group.'));
+      return body;
+    }
+    body.appendChild(help('Add or remove owners and members for this Microsoft 365 group-connected site.'));
+    body.appendChild(personList('Owners', admin.groupOwners, 'removeGroupOwner', admin.groupId));
+    body.appendChild(personList('Members', admin.groupMembers, 'removeGroupMember', admin.groupId));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('User email', input('group-email', 'user@contoso.com')));
+    form.appendChild(button('Add owner', '', () => adminAction('addGroupOwner', { groupId: admin.groupId, email: valueOf('group-email') })));
+    form.appendChild(button('Add member', 'primary', () => adminAction('addGroupMember', { groupId: admin.groupId, email: valueOf('group-email') })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function personList(title, people, action, groupId) {
+    const wrap = document.createElement('div');
+    const heading = el('div', 'section-title');
+    heading.textContent = title;
+    wrap.appendChild(heading);
+    (people || []).forEach((person) => {
+      const row = el('div', 'admin-row');
+      row.appendChild(span(person.name + (person.email ? ' · ' + person.email : '')));
+      row.appendChild(button('Remove', '', () => adminAction(action, { groupId: groupId, userId: person.id || '' })));
+      wrap.appendChild(row);
+    });
+    return wrap;
+  }
+
+  function renderExternalSharing(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Override tenant defaults with a site-specific sharing level.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('External sharing', select('share-capability', [
+      ['ExternalUserAndGuestSharing', 'Anyone'],
+      ['ExternalUserSharingOnly', 'New and existing guests'],
+      ['ExistingExternalUserSharingOnly', 'Existing guests'],
+      ['Disabled', 'Only people in your organization']
+    ], admin.sharingCapability)));
+    form.appendChild(checkbox('share-email', 'Allow sharing by email', admin.shareByEmailEnabled));
+    form.appendChild(checkbox('share-owners', 'Only owners can share', admin.disableSharingForNonOwners));
+    form.appendChild(button('Save sharing', 'primary', () => adminAction('setSharing', {
+      sharingCapability: valueOf('share-capability'),
+      shareByEmailEnabled: checkedOf('share-email') ? 'true' : 'false',
+      disableSharingForNonOwners: checkedOf('share-owners') ? 'true' : 'false'
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderDomainRestrictions(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Allow or block external sharing with specific email domains for this site.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Restriction mode', select('domain-mode', [
+      ['None', 'No domain restrictions'],
+      ['AllowList', 'Allow only these domains'],
+      ['BlockList', 'Block these domains']
+    ], admin.sharingDomainRestrictionMode || 'None')));
+    form.appendChild(field('Allowed domains', input('domain-allowed', 'contoso.com fabrikam.com', admin.sharingAllowedDomainList)));
+    form.appendChild(field('Blocked domains', input('domain-blocked', 'example.com', admin.sharingBlockedDomainList)));
+    form.appendChild(button('Save domain restrictions', 'primary', () => adminAction('setDomainRestrictions', {
+      mode: valueOf('domain-mode'),
+      allowed: valueOf('domain-allowed'),
+      blocked: valueOf('domain-blocked')
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderDefaultLinks(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Configure the default sharing link type, permission, and expiration.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Default link type', select('link-type', [
+      ['None', 'Tenant default'],
+      ['Direct', 'Specific people'],
+      ['Internal', 'People in your organization'],
+      ['AnonymousAccess', 'Anyone']
+    ], admin.defaultSharingLinkType || 'None')));
+    form.appendChild(field('Default permission', select('link-permission', [
+      ['None', 'Tenant default'],
+      ['View', 'View'],
+      ['Edit', 'Edit']
+    ], admin.defaultLinkPermission || 'None')));
+    form.appendChild(field('Expiration days', input('link-expire', '0 for tenant default', admin.sharingLinkExpirationDays || '')));
+    form.appendChild(button('Save default links', 'primary', () => adminAction('setDefaultLinks', {
+      linkType: valueOf('link-type'),
+      permission: valueOf('link-permission'),
+      expirationDays: valueOf('link-expire')
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderSensitivity(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Apply a sensitivity label, set a conditional access policy, and restrict site access to security groups.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Sensitivity label ID', input('label-id', 'GUID of the Microsoft Purview label', admin.sensitivityLabel || '')));
+    form.appendChild(field('Conditional access', select('ca-policy', [
+      ['AllowFullAccess', 'Allow full access'],
+      ['AllowLimitedAccess', 'Allow limited, web-only access'],
+      ['BlockAccess', 'Block access'],
+      ['AuthenticationContext', 'Use authentication context']
+    ], admin.conditionalAccessPolicy || 'AllowFullAccess')));
+    form.appendChild(checkbox('restricted-access', 'Restrict access to selected security groups', admin.restrictedAccessControl));
+    form.appendChild(button('Save access settings', 'primary', () => adminAction('setSensitivityAccess', {
+      sensitivityLabel: valueOf('label-id'),
+      conditionalAccessPolicy: valueOf('ca-policy'),
+      restrictedAccessControl: checkedOf('restricted-access') ? 'true' : 'false'
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderUrlTitle(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help(admin.isSubsite
+      ? 'Change this subsite URL or title. Enter a full URL or just the last path segment, for example blue2.'
+      : 'Change this site URL or title. SharePoint redirects the old address after a site collection rename.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Title', input('site-title', 'Site title', usableTitle(admin.title, model.title))));
+    const currentUrl = input('site-current-url', admin.siteUrl, admin.siteUrl);
+    currentUrl.readOnly = true;
+    currentUrl.setAttribute('aria-readonly', 'true');
+    form.appendChild(field('Current URL', currentUrl));
+    form.appendChild(field('New URL', input('site-url', 'https://tenant.sharepoint.com/blue2 or blue2', '')));
+    form.appendChild(button('Change site URL', 'primary', () => {
+      const newUrl = valueOf('site-url').trim();
+      const newTitle = valueOf('site-title').trim();
+      if (!newUrl && !newTitle) {
+        return;
+      }
+      adminAction('renameSite', {
+        newTitle: newTitle,
+        newUrl: newUrl,
+        currentUrl: admin.siteUrl
+      });
+    }));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderHubSites(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Register or unregister this site as a hub, or associate it with an existing hub.'));
+    body.appendChild(help(admin.isHubSite ? 'This site is a hub site.' : (admin.hubSiteId ? 'This site is associated with a hub.' : 'This site is not a hub and is not associated with a hub.')));
+    const actions = el('div', 'admin-form');
+    if (admin.isHubSite) {
+      actions.appendChild(button('Unregister hub site', '', () => adminAction('unregisterHub', {})));
+    } else {
+      actions.appendChild(button('Register as hub site', 'primary', () => adminAction('registerHub', {})));
+    }
+    if (admin.hubSiteId && !admin.isHubSite) {
+      actions.appendChild(button('Leave hub', '', () => adminAction('leaveHub', {})));
+    }
+    body.appendChild(actions);
+    if (!admin.isHubSite && admin.hubSites.length) {
+      const form = el('div', 'admin-form');
+      form.appendChild(field('Hub site', select('hub-id', admin.hubSites.map((hub) => [hub.id, hub.title + ' · ' + hub.url]), admin.hubSiteId || admin.hubSites[0].id)));
+      form.appendChild(button('Associate with hub', 'primary', () => adminAction('joinHub', { hubSiteId: valueOf('hub-id') })));
+      body.appendChild(form);
+    }
+    return body;
+  }
+
+  function renderStorage(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Monitor storage consumption and set custom storage limits when tenant storage management is Manual.'));
+    body.appendChild(help('Used: ' + (admin.storageUsageMb != null ? admin.storageUsageMb + ' MB' : 'unknown')));
+    const form = el('div', 'admin-form');
+    form.appendChild(field('Quota MB', input('quota-mb', '1024', admin.storageQuotaMb || '')));
+    form.appendChild(field('Warning MB', input('warning-mb', '900', admin.storageWarningMb || '')));
+    form.appendChild(button('Save storage quotas', 'primary', () => adminAction('setStorage', {
+      quotaMb: valueOf('quota-mb'),
+      warningMb: valueOf('warning-mb')
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderCustomScripts(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help('Enable or disable custom scripts (DenyAddAndCustomizePages) on this site.'));
+    const form = el('div', 'admin-form');
+    form.appendChild(checkbox('custom-scripts', 'Allow custom scripts', admin.customScriptsEnabled));
+    form.appendChild(button('Save custom script setting', 'primary', () => adminAction('setCustomScripts', {
+      enabled: checkedOf('custom-scripts') ? 'true' : 'false'
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function renderApps(admin) {
+    const body = document.createElement('div');
+    body.appendChild(help(admin.hasAppCatalog
+      ? 'This site collection already has an app catalog. Apps deployed there stay in this site collection only.'
+      : 'Set up an app catalog for this site collection only. Apps deployed there are not published tenant-wide.'));
+    if (admin.isSubsite) {
+      body.appendChild(help('SharePoint app catalogs are enabled on the parent site collection' + (admin.siteCollectionUrl ? ' (' + admin.siteCollectionUrl + ')' : '') + ', not on a single subsite.'));
+    }
+    if (!admin.apps.length) {
+      body.appendChild(help('No site apps were returned.'));
+    }
+    admin.apps.forEach((appInfo) => {
+      const row = el('div', 'admin-row');
+      row.appendChild(span(appInfo.title));
+      body.appendChild(row);
+    });
+    const form = el('div', 'admin-form');
+    form.appendChild(button(admin.hasAppCatalog ? 'App catalog is enabled' : 'Set up app catalog for this site', 'primary', () => adminAction('enableAppCatalog', {})));
+    form.appendChild(button('Open API access page', '', () => vscode.postMessage({
+      type: 'openInBrowser',
+      payload: { url: admin.siteUrl.replace(/\/$/, '') + '/_layouts/15/online/AdminHome.aspx#/webApiPermissionManagement' }
+    })));
+    body.appendChild(form);
+    return body;
+  }
+
+  function adminAction(action, payload) {
+    if (!needsAdminConfirm(action)) {
+      showTabLoading('Loading site administration…');
+    }
+    vscode.postMessage({ type: 'siteAdminAction', payload: Object.assign({ action: action }, payload || {}) });
+  }
+
+  function needsAdminConfirm(action) {
+    return ['deleteSite', 'purgeSite', 'swapRootSite', 'renameSite', 'unregisterHub', 'removeAdmin'].indexOf(action) >= 0;
+  }
+
+  function field(label, control) {
+    const wrap = el('label', 'admin-field');
+    const caption = document.createElement('span');
+    caption.textContent = label;
+    wrap.appendChild(caption);
+    wrap.appendChild(control);
+    return wrap;
+  }
+
+  function usableTitle() {
+    for (let i = 0; i < arguments.length; i++) {
+      const value = String(arguments[i] || '').trim();
+      if (value && value !== '.' && value !== '/') {
+        return value;
+      }
+    }
+    return '';
+  }
+
+  function input(id, placeholder, value) {
+    const node = document.createElement('input');
+    node.id = id;
+    node.className = 'search';
+    node.placeholder = placeholder || '';
+    if (value !== undefined && value !== null) {
+      node.value = String(value);
+    }
+    return node;
+  }
+
+  function select(id, options, value) {
+    const node = document.createElement('select');
+    node.id = id;
+    node.className = 'search';
+    options.forEach((option) => {
+      const item = document.createElement('option');
+      item.value = option[0];
+      item.textContent = option[1];
+      if (String(value) === String(option[0])) {
+        item.selected = true;
+      }
+      node.appendChild(item);
+    });
+    return node;
+  }
+
+  function checkbox(id, label, checked) {
+    const wrap = el('label', 'admin-check');
+    const node = document.createElement('input');
+    node.type = 'checkbox';
+    node.id = id;
+    node.checked = Boolean(checked);
+    wrap.appendChild(node);
+    wrap.appendChild(span(label));
+    return wrap;
+  }
+
+  function help(text) {
+    const node = el('p', 'admin-help');
+    node.textContent = text;
+    return node;
+  }
+
+  function valueOf(id) {
+    const node = document.getElementById(id);
+    return node ? node.value : '';
+  }
+
+  function checkedOf(id) {
+    const node = document.getElementById(id);
+    return Boolean(node && node.checked);
+  }
+
+  function addCards(wrap, title, items, kind, showEmpty) {
+    if (!items.length && !showEmpty) {
       return;
     }
     const heading = el('div', 'section-title');
     heading.textContent = title;
     wrap.appendChild(heading);
+    if (!items.length) {
+      const empty = el('div', 'empty');
+      empty.textContent = title === 'Document Libraries' ? 'No document libraries yet.' : 'No lists yet.';
+      wrap.appendChild(empty);
+      return;
+    }
     const cards = el('div', 'cards');
     items.forEach((item) => {
       const card = el('div', 'card');
+      const iconSrc = iconForKind(kind);
+      if (iconSrc) {
+        const icon = el('div', 'card-icon');
+        const image = document.createElement('img');
+        image.src = iconSrc;
+        image.alt = '';
+        icon.appendChild(image);
+        card.appendChild(icon);
+      }
+      const text = el('div', 'card-text');
       const name = document.createElement('h3');
       name.textContent = item.displayName || item.name;
       const detail = document.createElement('p');
-      detail.textContent = item.url || item.webUrl || item.description || '';
-      card.appendChild(name);
-      card.appendChild(detail);
+      detail.textContent = cardDetail(item);
+      text.appendChild(name);
+      text.appendChild(detail);
+      card.appendChild(text);
       card.addEventListener('click', () => {
         vscode.postMessage({
           type: 'openItem',
@@ -475,6 +996,17 @@
     return preview;
   }
 
+  function showTabLoading(label) {
+    const main = app.querySelector('.main');
+    if (!main) {
+      return;
+    }
+    main.innerHTML = '';
+    const loading = el('div', 'loading tab-loading');
+    loading.innerHTML = '<div class="spinner" aria-hidden="true"></div><div>' + escapeHtml(label || 'Loading…') + '</div>';
+    main.appendChild(loading);
+  }
+
   function showPreviewLoading() {
     const body = app.querySelector('.preview-body');
     if (!body) {
@@ -609,6 +1141,24 @@
     const node = document.createElement('span');
     node.textContent = text;
     return node;
+  }
+
+  function cardDetail(item) {
+    const raw = item.url || item.webUrl || '';
+    if (raw) {
+      return pathWithoutHost(raw);
+    }
+    return item.description || '';
+  }
+
+  function pathWithoutHost(url) {
+    try {
+      const parsed = new URL(url);
+      const path = decodeURIComponent(parsed.pathname || '');
+      return path && path !== '/' ? path : '';
+    } catch {
+      return String(url).replace(/^https?:\/\/[^/]+/i, '');
+    }
   }
 
   function iconForKind(kind) {

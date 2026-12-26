@@ -148,4 +148,66 @@ export interface AssetViewModel {
   versions?: FileVersion[];
   properties?: Record<string, string>;
   listSettings?: ListSettings;
+  siteAdmin?: SiteAdminState;
+}
+
+export interface SiteAdminPerson {
+  id?: string;
+  loginName: string;
+  name: string;
+  email?: string;
+}
+
+export interface SiteAdminDeletedSite {
+  url: string;
+  title: string;
+  deleted?: string;
+}
+
+export interface SiteAdminHub {
+  id: string;
+  url: string;
+  title: string;
+}
+
+export interface SiteAdminApp {
+  id: string;
+  title: string;
+}
+
+export interface SiteAdminState {
+  siteUrl: string;
+  siteId?: string;
+  title: string;
+  isRoot: boolean;
+  isSubsite: boolean;
+  siteCollectionUrl?: string;
+  hasAppCatalog?: boolean;
+  isHubSite: boolean;
+  hubSiteId?: string;
+  groupId?: string;
+  lockState: string;
+  sharingCapability: string;
+  sharingDomainRestrictionMode: string;
+  sharingAllowedDomainList: string;
+  sharingBlockedDomainList: string;
+  defaultSharingLinkType: string;
+  defaultLinkPermission: string;
+  sharingLinkExpirationDays?: number;
+  shareByEmailEnabled?: boolean;
+  disableSharingForNonOwners?: boolean;
+  sensitivityLabel?: string;
+  restrictedAccessControl?: boolean;
+  conditionalAccessPolicy?: string;
+  storageUsageMb?: number;
+  storageQuotaMb?: number;
+  storageWarningMb?: number;
+  customScriptsEnabled?: boolean;
+  admins: SiteAdminPerson[];
+  groupOwners: SiteAdminPerson[];
+  groupMembers: SiteAdminPerson[];
+  deletedSites: SiteAdminDeletedSite[];
+  hubSites: SiteAdminHub[];
+  apps: SiteAdminApp[];
+  warnings: string[];
 }

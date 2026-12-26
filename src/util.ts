@@ -10,12 +10,19 @@ export function usableName(...candidates: Array<string | undefined>): string | u
 
 export function normalizeSharePointUrl(input: string): { url: string; hostname: string; sitePath: string } {
   let value = input.trim();
+  if (!value) {
+    throw new Error('Enter a SharePoint tenant name or URL.');
+  }
   if (!/^https?:\/\//i.test(value)) {
     value = `https://${value}`;
   }
 
   const parsed = new URL(value);
-  const hostname = parsed.hostname.toLowerCase();
+  let hostname = parsed.hostname.toLowerCase();
+  // Allow a tenant name such as "quantr" as shorthand for quantr.sharepoint.com.
+  if (hostname && !hostname.includes('.')) {
+    hostname = `${hostname}.sharepoint.com`;
+  }
   let sitePath = parsed.pathname.replace(/\/+$/, '');
   if (!sitePath || sitePath === '/') {
     sitePath = '';
@@ -23,6 +30,14 @@ export function normalizeSharePointUrl(input: string): { url: string; hostname: 
 
   const url = `https://${hostname}${sitePath}`;
   return { url, hostname, sitePath };
+}
+
+export function sharePointAdminHostname(hostname: string): string {
+  const parts = hostname.toLowerCase().split('.');
+  if (!parts[0].endsWith('-admin')) {
+    parts[0] = `${parts[0]}-admin`;
+  }
+  return parts.join('.');
 }
 
 export function formatBytes(size?: number): string {

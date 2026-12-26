@@ -61,6 +61,11 @@ button, input {
   padding: 12px 16px 8px;
 }
 
+.header.no-toolbar {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--spe-border);
+}
+
 .header-icon {
   width: 40px;
   height: 40px;
@@ -145,6 +150,12 @@ body.vscode-high-contrast-light .btn:hover {
   border: 1px solid var(--vscode-input-border, var(--spe-border));
   border-radius: 4px;
   padding: 4px 8px;
+}
+
+.search[readonly] {
+  color: var(--spe-muted);
+  background: var(--spe-bg);
+  cursor: default;
 }
 
 .main {
@@ -375,15 +386,123 @@ tbody tr.selected {
 }
 
 .card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   border: 1px solid var(--spe-border);
   border-radius: 8px;
   padding: 12px;
   cursor: pointer;
+  min-width: 0;
 }
 
 .card:hover { background: var(--spe-hover); }
+.card-icon {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+}
+.card-icon img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+.card-text {
+  min-width: 0;
+  flex: 1;
+}
 .card h3 { margin: 0 0 6px; font-size: 14px; }
-.card p { margin: 0; color: var(--spe-muted); font-size: 12px; }
+.card p {
+  margin: 0;
+  color: var(--spe-muted);
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.site-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--spe-border);
+  flex-wrap: wrap;
+}
+
+.site-create {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px 0;
+}
+
+.admin {
+  padding: 8px 16px 24px;
+}
+
+.admin-section {
+  border: 1px solid var(--spe-border);
+  border-radius: 8px;
+  padding: 12px 14px 14px;
+  margin-top: 12px;
+}
+
+.admin-section h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.admin-help,
+.muted {
+  color: var(--spe-muted);
+  font-size: 12px;
+}
+
+.admin-help { margin: 0 0 10px; }
+
+.admin-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+
+.admin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  flex: 1;
+  font-size: 12px;
+  color: var(--spe-muted);
+}
+
+.admin-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+
+.admin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--spe-border);
+}
+
+.admin-row > div,
+.admin-row > span { flex: 1; }
+
+.admin-warning {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--spe-border);
+  border-radius: 6px;
+  color: var(--spe-muted);
+  font-size: 12px;
+}
 
 .settings {
   overflow: auto;
@@ -418,8 +537,10 @@ tbody tr.selected {
   color: var(--spe-muted);
 }
 
-.preview-loading {
+.preview-loading,
+.tab-loading {
   min-height: 160px;
+  flex: 1;
 }
 
 .spinner {

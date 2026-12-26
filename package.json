@@ -2,7 +2,7 @@
   "name": "sharepoint-explorer",
   "displayName": "SharePoint Explorer",
   "description": "Browse SharePoint Online sites, subsites, lists, document libraries, and files from VS Code.",
-  "version": "0.1.8",
+  "version": "0.1.18",
   "publisher": "hongkongprogrammingsociety",
   "license": "MIT",
   "engines": {
@@ -170,7 +170,8 @@
     "watch": "node esbuild.js --watch",
     "typecheck": "tsc --noEmit",
     "package": "npx @vscode/vsce package --no-dependencies",
-    "install": "npm version patch --no-git-tag-version && rm -fr *.vsix && npm run compile && vsce package && \"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" --install-extension ./sharepoint-explorer-*.vsix --force"
+    "install": "npm version patch --no-git-tag-version && rm -fr *.vsix && npm run compile && vsce package && \"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" --install-extension ./sharepoint-explorer-*.vsix --force",
+    "cursorInstall": "npm version patch --no-git-tag-version && rm -fr *.vsix && npm run compile && vsce package && \"/Applications/Cursor.app/Contents/Resources/app/bin/code\" --install-extension ./sharepoint-explorer-*.vsix --force"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

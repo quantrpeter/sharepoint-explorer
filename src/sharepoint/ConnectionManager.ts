@@ -3,12 +3,14 @@ import { AuthService } from '../auth/AuthService';
 import { Connection } from '../types';
 import { normalizeSharePointUrl, usableName } from '../util';
 import { GraphSharePointClient } from './GraphSharePointClient';
+import { SharePointAdminClient } from './SharePointAdminClient';
 import { SharePointClient } from './SharePointClient';
 
 const STORAGE_KEY = 'sharepointExplorer.connections';
 
 export class ConnectionManager {
   private readonly clients = new Map<string, SharePointClient>();
+  private readonly adminClients = new Map<string, SharePointAdminClient>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -40,6 +42,20 @@ export class ConnectionManager {
     }
     const client = new GraphSharePointClient(this.auth, connection.hostname, connection.sitePath);
     this.clients.set(connectionId, client);
+    return client;
+  }
+
+  getAdminClient(connectionId: string): SharePointAdminClient {
+    const existing = this.adminClients.get(connectionId);
+    if (existing) {
+      return existing;
+    }
+    const connection = this.getConnection(connectionId);
+    if (!connection) {
+      throw new Error('Connection not found.');
+    }
+    const client = new SharePointAdminClient(this.auth, connection.hostname);
+    this.adminClients.set(connectionId, client);
     return client;
   }
 
@@ -78,10 +94,12 @@ export class ConnectionManager {
   async disconnect(connectionId: string): Promise<void> {
     await this.save(this.getConnections().filter((connection) => connection.id !== connectionId));
     this.clients.delete(connectionId);
+    this.adminClients.delete(connectionId);
   }
 
   refresh(): void {
     this.clients.clear();
+    this.adminClients.clear();
   }
 
   async ensureWriteAccess(): Promise<void> {

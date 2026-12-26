@@ -123,18 +123,7 @@ export class GraphSharePointClient implements SharePointClient {
 
   async getLists(siteId: string): Promise<ListInfo[]> {
     const lists = await this.graphAll<GraphList>(`/sites/${siteId}/lists?$expand=drive($select=id)`);
-    return lists
-      .filter((list) => !list.list?.hidden)
-      .map((list) => ({
-        id: list.id,
-        name: list.name || list.displayName || 'List',
-        displayName: list.displayName || list.name || 'List',
-        description: list.description,
-        webUrl: list.webUrl,
-        template: list.list?.template || 'genericList',
-        driveId: list.drive?.id,
-        lastModified: list.lastModifiedDateTime
-      }));
+    return lists.filter((list) => !list.list?.hidden).map((list) => this.mapList(list));
   }
 
   async getDriveItems(siteId: string, listId: string, folderId?: string): Promise<DriveItemInfo[]> {
@@ -379,6 +368,44 @@ export class GraphSharePointClient implements SharePointClient {
     return this.mapDriveItem(item);
   }
 
+  async createList(siteId: string, name: string, template: 'genericList' | 'documentLibrary'): Promise<ListInfo> {
+    await this.auth.ensureWriteAccess();
+    const displayName = name.trim();
+    if (!displayName) {
+      throw new Error('Enter a name.');
+    }
+
+    try {
+      const created = await this.graph<GraphList>(`/sites/${siteId}/lists`, {
+        method: 'POST',
+        body: JSON.stringify({
+          displayName,
+          list: { template }
+        })
+      });
+      return this.mapList(created);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/accessDenied|403|Sites\.Manage|permission/i.test(message)) {
+        // Fall through to SharePoint REST, which can create lists with a site token.
+      }
+    }
+
+    try {
+      await this.auth.ensureAdminGraphAccess();
+      const created = await this.graph<GraphList>(`/sites/${siteId}/lists`, {
+        method: 'POST',
+        body: JSON.stringify({
+          displayName,
+          list: { template }
+        })
+      });
+      return this.mapList(created);
+    } catch {
+      return this.createListWithRest(siteId, displayName, template);
+    }
+  }
+
   async createListItem(siteId: string, listId: string, title: string): Promise<ListItemInfo> {
     await this.auth.ensureWriteAccess();
     const item = await this.graph<GraphListItem>(`/sites/${siteId}/lists/${listId}/items`, {
@@ -475,6 +502,65 @@ export class GraphSharePointClient implements SharePointClient {
       url: site.webUrl,
       description: site.description,
       isRoot
+    };
+  }
+
+  private mapList(list: GraphList): ListInfo {
+    return {
+      id: list.id,
+      name: list.name || list.displayName || 'List',
+      displayName: list.displayName || list.name || 'List',
+      description: list.description,
+      webUrl: list.webUrl,
+      template: list.list?.template || 'genericList',
+      driveId: list.drive?.id,
+      lastModified: list.lastModifiedDateTime
+    };
+  }
+
+  private async createListWithRest(
+    siteId: string,
+    name: string,
+    template: 'genericList' | 'documentLibrary'
+  ): Promise<ListInfo> {
+    const site = await this.getSite(siteId);
+    const host = new URL(site.url).hostname;
+    const token = await this.auth.getSharePointAccessToken(host, true);
+    const digestResponse = await fetch(`${site.url.replace(/\/+$/, '')}/_api/contextinfo`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json;odata=nometadata'
+      }
+    });
+    const digestJson = (await digestResponse.json()) as { FormDigestValue?: string };
+    if (!digestResponse.ok || !digestJson.FormDigestValue) {
+      throw new Error('Unable to get a SharePoint form digest.');
+    }
+    const response = await fetch(`${site.url.replace(/\/+$/, '')}/_api/web/lists`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json;odata=nometadata',
+        'Content-Type': 'application/json;odata=nometadata',
+        'X-RequestDigest': digestJson.FormDigestValue
+      },
+      body: JSON.stringify({
+        Title: name,
+        BaseTemplate: template === 'documentLibrary' ? 101 : 100
+      })
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(parseGraphError(text, response.status));
+    }
+    const created = JSON.parse(text) as { Id?: string; Title?: string; BaseTemplate?: number };
+    return {
+      id: created.Id || name,
+      name: created.Title || name,
+      displayName: created.Title || name,
+      webUrl: site.url,
+      template
     };
   }
 

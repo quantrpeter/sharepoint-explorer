@@ -10,6 +10,9 @@ export class AssetPanel {
   private selectedFileId?: string;
   private searchQuery = '';
   private showSettings = false;
+  private siteTab = 'contents';
+  private htmlReady = false;
+  private siteAdmin?: import('../types').SiteAdminState;
   private listItems: import('../types').ListItemInfo[] = [];
   private listNextLink?: string;
   private disposables: vscode.Disposable[] = [];
@@ -68,7 +71,15 @@ export class AssetPanel {
   async render(options?: { listing?: boolean }): Promise<void> {
     const listing = options?.listing ?? isListingAsset(this.asset);
     if (listing) {
-      this.panel.webview.html = this.loadingHtml();
+      if (this.htmlReady && isSiteAsset(this.asset)) {
+        void this.panel.webview.postMessage({
+          type: 'tabLoading',
+          label: this.siteTab === 'contents' ? 'Loading site…' : 'Loading site administration…'
+        });
+      } else {
+        this.htmlReady = false;
+        this.panel.webview.html = this.loadingHtml();
+      }
     } else {
       void this.panel.webview.postMessage({ type: 'previewLoading' });
     }
@@ -77,12 +88,23 @@ export class AssetPanel {
       if (this.showSettings && this.asset.siteId && this.asset.listId && isListLike(this.asset.kind)) {
         model.listSettings = await this.connections.getClient(this.asset.connectionId).getListSettings(this.asset.siteId, this.asset.listId);
       }
+      if (model.site && this.siteTab !== 'contents') {
+        try {
+          this.siteAdmin = await this.connections.getAdminClient(this.asset.connectionId).getState(model.webUrl || model.site.url);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.siteAdmin = emptySiteAdmin(model.webUrl || model.site.url, model.site.displayName, message);
+        }
+        model.siteAdmin = this.siteAdmin;
+      }
       await this.attachLocalPreview(model);
       this.panel.title = model.title;
       this.panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'sharepoint.svg');
       this.panel.webview.html = this.html(model);
+      this.htmlReady = true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      this.htmlReady = false;
       this.panel.webview.html = this.errorHtml(message);
     }
   }
@@ -261,6 +283,18 @@ export class AssetPanel {
           this.showSettings = false;
           await this.render({ listing: false });
           break;
+        case 'siteTab':
+          this.siteTab = payload.tab || 'contents';
+          await this.render({ listing: true });
+          break;
+        case 'siteAdminAction':
+          try {
+            await this.runSiteAdminAction(payload);
+          } catch (error) {
+            await this.render({ listing: true });
+            throw error;
+          }
+          break;
         case 'openBreadcrumb':
               await AssetPanel.show(this.context, this.connections, JSON.parse(payload.asset) as AssetRef);
           break;
@@ -284,6 +318,9 @@ export class AssetPanel {
           break;
         case 'newItem':
           await this.createNew();
+          break;
+        case 'createList':
+          await this.createSiteList(payload.template === 'documentLibrary' ? 'documentLibrary' : 'genericList');
           break;
         default:
           break;
@@ -383,6 +420,27 @@ export class AssetPanel {
     await this.afterMutation(`Uploaded ${picks.length} file${picks.length === 1 ? '' : 's'}.`);
   }
 
+  private async createSiteList(template: 'genericList' | 'documentLibrary'): Promise<void> {
+    if (!this.asset.siteId) {
+      throw new Error('Open a site to create a list or document library.');
+    }
+    const library = template === 'documentLibrary';
+    const name = await vscode.window.showInputBox({
+      title: library ? 'New document library' : 'New list',
+      prompt: 'Name',
+      ignoreFocusOut: true,
+      validateInput: (value) => (value.trim() ? undefined : 'Enter a name')
+    });
+    if (!name) {
+      return;
+    }
+    await this.connections.ensureWriteAccess();
+    const created = await this.connections.getClient(this.asset.connectionId).createList(this.asset.siteId, name.trim(), template);
+    await vscode.commands.executeCommand('sharepointExplorer.refresh');
+    await this.render({ listing: true });
+    vscode.window.showInformationMessage(`Created ${created.displayName}.`);
+  }
+
   private async createNew(): Promise<void> {
     if (this.asset.kind === 'list' && this.asset.siteId && this.asset.listId) {
       const title = await vscode.window.showInputBox({
@@ -467,6 +525,46 @@ export class AssetPanel {
     vscode.window.showInformationMessage(message);
   }
 
+  private async runSiteAdminAction(payload: Record<string, string>): Promise<void> {
+    const action = payload.action;
+    const siteUrl = this.asset.webUrl || this.asset.siteUrl;
+    if (!action || !siteUrl) {
+      throw new Error('This site admin action is missing a site URL.');
+    }
+    if (needsConfirm(action)) {
+      const choice = await vscode.window.showWarningMessage(
+        confirmMessage(action, payload),
+        { modal: true },
+        'Continue'
+      );
+      if (choice !== 'Continue') {
+        return;
+      }
+    }
+    void this.panel.webview.postMessage({
+      type: 'tabLoading',
+      label: 'Loading site administration…'
+    });
+    const result = await this.connections.getAdminClient(this.asset.connectionId).apply(siteUrl, action, payload);
+    if (result.reloadTree) {
+      await vscode.commands.executeCommand('sharepointExplorer.refresh');
+    }
+    if (action === 'deleteSite' && (!payload.url || payload.url === siteUrl)) {
+      this.panel.dispose();
+      vscode.window.showInformationMessage(result.message);
+      return;
+    }
+    if (action === 'renameSite' && result.newUrl) {
+      this.asset = { ...this.asset, webUrl: result.newUrl, siteUrl: result.newUrl };
+      this.panel.title = payload.newTitle || this.panel.title;
+    }
+    if (result.openUrl) {
+      await vscode.env.openExternal(vscode.Uri.parse(result.openUrl));
+    }
+    await this.render({ listing: true });
+    vscode.window.showInformationMessage(result.message);
+  }
+
   private async download(itemId?: string): Promise<void> {
     const targetId = itemId || this.selectedFileId || this.asset.itemId;
     if (!this.asset.siteId || !this.asset.listId || !targetId) {
@@ -522,6 +620,7 @@ export class AssetPanel {
       icons,
       query: this.searchQuery,
       showSettings: this.showSettings,
+      siteTab: this.siteTab,
       hasMore: Boolean(this.listNextLink),
       selectedFileId: this.selectedFileId || model.file?.id
     }).replace(/</g, '\\u003c');
@@ -609,6 +708,10 @@ function isListLike(kind: AssetRef['kind']): boolean {
 
 function isListingAsset(asset: AssetRef): boolean {
   return asset.kind !== 'file';
+}
+
+function isSiteAsset(asset: AssetRef): boolean {
+  return asset.kind === 'site' || asset.kind === 'connection' || asset.kind === 'sitesFolder';
 }
 
 type ListBucket = 'list' | 'library' | 'page';
@@ -748,6 +851,57 @@ function fileProperties(file: DriveItemInfo): Record<string, string> {
     'Created By': file.createdBy || '—',
     URL: file.webUrl || ''
   };
+}
+
+function emptySiteAdmin(siteUrl: string, title: string, warning: string): import('../types').SiteAdminState {
+  return {
+    siteUrl,
+    title,
+    isRoot: false,
+    isSubsite: false,
+    isHubSite: false,
+    lockState: 'Unlock',
+    sharingCapability: 'Disabled',
+    sharingDomainRestrictionMode: 'None',
+    sharingAllowedDomainList: '',
+    sharingBlockedDomainList: '',
+    defaultSharingLinkType: 'None',
+    defaultLinkPermission: 'None',
+    admins: [],
+    groupOwners: [],
+    groupMembers: [],
+    deletedSites: [],
+    hubSites: [],
+    apps: [],
+    warnings: [warning]
+  };
+}
+
+function needsConfirm(action: string): boolean {
+  return ['deleteSite', 'purgeSite', 'swapRootSite', 'renameSite', 'unregisterHub', 'removeAdmin'].includes(action);
+}
+
+function confirmMessage(action: string, payload: Record<string, string>): string {
+  switch (action) {
+    case 'deleteSite':
+      return payload.subsite === 'true'
+        ? `Delete subsite ${payload.url || 'this site'}? SharePoint removes subsites immediately and they do not go to the recycle bin.`
+        : `Delete ${payload.url || 'this site'}? ${payload.permanent === 'true' ? 'This permanently purges the site.' : 'The site moves to the tenant recycle bin.'}`;
+    case 'purgeSite':
+      return `Permanently purge ${payload.url}? This cannot be undone.`;
+    case 'swapRootSite':
+      return `Replace the tenant root site with ${payload.sourceUrl}? The current root site will be archived at ${payload.archiveUrl}.`;
+    case 'renameSite':
+      return payload.newUrl
+        ? `Change the site URL to ${payload.newUrl}?`
+        : 'Update the site title?';
+    case 'unregisterHub':
+      return 'Unregister this hub site? Associated sites will be disconnected.';
+    case 'removeAdmin':
+      return `Remove ${payload.login} as a site collection administrator?`;
+    default:
+      return 'Continue with this admin action?';
+  }
 }
 
 function escapeHtml(value: string): string {

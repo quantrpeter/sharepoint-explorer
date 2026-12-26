@@ -26,4 +26,5 @@ export interface SharePointClient {
   uploadFile(siteId: string, listId: string, folderId: string | undefined, name: string, bytes: Uint8Array): Promise<DriveItemInfo>;
   createFolder(siteId: string, listId: string, folderId: string | undefined, name: string): Promise<DriveItemInfo>;
   createListItem(siteId: string, listId: string, title: string): Promise<ListItemInfo>;
+  createList(siteId: string, name: string, template: 'genericList' | 'documentLibrary'): Promise<ListInfo>;
 }

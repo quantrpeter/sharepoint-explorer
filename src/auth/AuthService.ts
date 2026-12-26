@@ -9,7 +9,14 @@ const GRAPH_SCOPES = [
   'https://graph.microsoft.com/Sites.ReadWrite.All',
   'https://graph.microsoft.com/Files.ReadWrite.All'
 ];
+const ADMIN_GRAPH_SCOPES = [
+  ...GRAPH_SCOPES,
+  'https://graph.microsoft.com/Sites.FullControl.All',
+  'https://graph.microsoft.com/Group.ReadWrite.All',
+  'https://graph.microsoft.com/User.Read.All'
+];
 const TOKEN_KEY = 'sharepointExplorer.tokens';
+const SPO_TOKEN_KEY = 'sharepointExplorer.spoTokens';
 const DEFAULT_CLIENT_ID = '14d82eec-204b-4c2f-b7e8-296a70dab67e';
 
 interface StoredTokens {
@@ -90,6 +97,79 @@ export class AuthService {
     await this.clear();
   }
 
+  async ensureAdminGraphAccess(): Promise<string> {
+    const cached = await this.readTokens();
+    if (cached && cached.expiresAt > Date.now() + 60_000 && hasAdminGraphScopes(cached.accessToken)) {
+      return cached.accessToken;
+    }
+    if (cached?.refreshToken) {
+      try {
+        const refreshed = await this.refresh(cached.refreshToken, ADMIN_GRAPH_SCOPES);
+        if (hasSharePointScopes(refreshed.accessToken)) {
+          await this.writeTokens(refreshed);
+          if (hasAdminGraphScopes(refreshed.accessToken)) {
+            return refreshed.accessToken;
+          }
+        }
+      } catch {
+        // Fall through to interactive admin consent.
+      }
+    }
+    const tokens = await this.deviceCodeLogin(
+      ADMIN_GRAPH_SCOPES,
+      'Approve SharePoint admin Graph permissions Sites.FullControl.All, Group.ReadWrite.All, and User.Read.All.'
+    );
+    await this.writeTokens(tokens);
+    return tokens.accessToken;
+  }
+
+  async getSharePointAccessToken(host: string, interactive: boolean): Promise<string> {
+    const key = host.toLowerCase();
+    const cached = await this.readSpoTokens();
+    const current = cached[key];
+    if (current && current.expiresAt > Date.now() + 60_000 && hasSharePointFullControl(current.accessToken)) {
+      return current.accessToken;
+    }
+
+    const graph = await this.readTokens();
+    const refreshToken = current?.refreshToken || graph?.refreshToken;
+    if (refreshToken) {
+      for (const scopes of [
+        [`https://${key}/AllSites.FullControl`, 'offline_access'],
+        [`https://${key}/.default`, 'offline_access']
+      ]) {
+        try {
+          const refreshed = await this.refresh(refreshToken, scopes);
+          cached[key] = refreshed;
+          await this.writeSpoTokens(cached);
+          return refreshed.accessToken;
+        } catch {
+          // Try the next SharePoint scope set.
+        }
+      }
+    }
+
+    if (!interactive) {
+      throw new Error(`Sign in again to manage SharePoint on ${key}.`);
+    }
+
+    let tokens: StoredTokens;
+    try {
+      tokens = await this.deviceCodeLogin(
+        [`https://${key}/AllSites.FullControl`, 'offline_access', 'openid', 'profile'],
+        `Approve SharePoint Full Control for ${key}. Tenant admin actions need a SharePoint Administrator or Global Administrator.`
+      );
+    } catch {
+      tokens = await this.deviceCodeLogin(
+        [`https://${key}/.default`, 'offline_access', 'openid', 'profile'],
+        `Approve SharePoint access for ${key}. Tenant admin actions need a SharePoint Administrator or Global Administrator.`
+      );
+    }
+    cached[key] = tokens;
+    await this.writeSpoTokens(cached);
+    return tokens.accessToken;
+  }
+
   async reauthenticate(): Promise<string> {
     await this.clear();
     const token = await this.getAccessToken(true);
@@ -132,11 +212,14 @@ export class AuthService {
     }
   }
 
-  private async deviceCodeLogin(): Promise<StoredTokens> {
+  private async deviceCodeLogin(
+    scopes: string[] = GRAPH_SCOPES,
+    approvalHint = 'Approve Sites.ReadWrite.All and Files.ReadWrite.All.'
+  ): Promise<StoredTokens> {
     const { tenantId, clientId } = this.settings();
     const body = new URLSearchParams({
       client_id: clientId,
-      scope: GRAPH_SCOPES.join(' ')
+      scope: scopes.join(' ')
     });
 
     const start = await fetchJson<DeviceCodeResponse>(
@@ -152,7 +235,7 @@ export class AuthService {
     const copy = 'Copy Code';
     void vscode.window
       .showInformationMessage(
-        `SharePoint sign-in: enter code ${start.user_code} at ${start.verification_uri}. Approve Sites.ReadWrite.All and Files.ReadWrite.All.`,
+        `SharePoint sign-in: enter code ${start.user_code} at ${start.verification_uri}. ${approvalHint}`,
         open,
         copy
       )
@@ -206,13 +289,13 @@ export class AuthService {
     throw new Error('Microsoft sign-in timed out. Try connecting again.');
   }
 
-  private async refresh(refreshToken: string): Promise<StoredTokens> {
+  private async refresh(refreshToken: string, scopes: string[] = GRAPH_SCOPES): Promise<StoredTokens> {
     const { tenantId, clientId } = this.settings();
     const body = new URLSearchParams({
       client_id: clientId,
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
-      scope: GRAPH_SCOPES.join(' ')
+      scope: scopes.join(' ')
     });
     const json = await fetchJson<TokenResponse>(`https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`, {
       method: 'POST',
@@ -253,8 +336,25 @@ export class AuthService {
     await this.context.secrets.store(TOKEN_KEY, JSON.stringify(tokens));
   }
 
+  private async readSpoTokens(): Promise<Record<string, StoredTokens>> {
+    const raw = await this.context.secrets.get(SPO_TOKEN_KEY);
+    if (!raw) {
+      return {};
+    }
+    try {
+      return JSON.parse(raw) as Record<string, StoredTokens>;
+    } catch {
+      return {};
+    }
+  }
+
+  private async writeSpoTokens(tokens: Record<string, StoredTokens>): Promise<void> {
+    await this.context.secrets.store(SPO_TOKEN_KEY, JSON.stringify(tokens));
+  }
+
   private async clear(): Promise<void> {
     await this.context.secrets.delete(TOKEN_KEY);
+    await this.context.secrets.delete(SPO_TOKEN_KEY);
   }
 }
 
@@ -264,6 +364,15 @@ export function hasSharePointScopes(token: string): boolean {
     /\bSites\.(Read|ReadWrite|Manage|FullControl)\.All\b/.test(granted) ||
     /\bSites\.Selected\b/.test(granted)
   );
+}
+
+export function hasSharePointFullControl(token: string): boolean {
+  return /\bAllSites\.FullControl\b/.test(grantedScopes(token));
+}
+
+export function hasAdminGraphScopes(token: string): boolean {
+  const granted = grantedScopes(token);
+  return /\bGroup\.ReadWrite\.All\b/.test(granted) && /\bSites\.(FullControl|Manage)\.All\b/.test(granted);
 }
 
 export function hasSharePointWriteScopes(token: string): boolean {
